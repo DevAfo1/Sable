@@ -1,0 +1,162 @@
+Limits: 12 skills per conversation, 6 skill calls and 3 model rounds per message; rate limits `skill:run:<provider>:<user>` 30 per 10 minutes and `skill:run:<user>` 60 per 10 minutes, answered `429` with `Retry-After`. Refused calls are logged as `refused` rows on the reply; deleting a message deletes its `skill_calls` rows, and purging a conversation or deleting an account removes both `conversation_skills` and `skill_calls`.
+
+## Runtime and configuration
+
+- **Runtime:** Cloudflare Worker (`worker.js`), static assets from `public/` via the `ASSETS` binding, API routes first.
+- **Database:** D1 binding `DB`. Tables are created lazily by `ensureSchema()` on the first API request.
+- **Preview vs publish:** development preview and published site use separate storage; accounts created in preview do not exist on the published site.
+- **No build step:** plain ES modules, handcrafted CSS and inline SVG icons. No external fonts, CDNs or trackers.
+- **Secrets format:** plain Worker secrets/variables as listed above. `wrangler.jsonc` declares `RESEND_API_KEY` and `EMAIL_FROM` under `secrets.required` because sign-up cannot work without them, so publishing asks for them; model provider keys and integration OAuth credentials stay optional and undeclared. Without the two email values the site still runs, and every email-dependent action says plainly that it is not set up. Integration cards likewise show which of their own settings are missing.
+
+## Project structure
+
+```
+worker.js                 Worker entry: API routing, security headers, SPA/404 serving
+lib/http.js               Router, JSON helpers, cookies, origin check, security headers
+lib/security.js           Password hashing, session tokens, user resolution
+lib/db.js                 D1 schema bootstrap, rate limiting, audit helper
+lib/ai.js                 Model registry, availability, prompt/context building, upstream calls
+lib/mail.js               Resend email sender (RESEND_API_KEY, EMAIL_FROM) and plain-text templates
+lib/integrations.js       Six-provider registry, token encryption (AES-256-GCM), OAuth exchange/refresh/revoke, read-only action handlers
+lib/skills.js             Skill registry (the six read-only integration actions), enable rules, tool definitions, call logging and bounded tool results
+lib/github-repos.js       GitHub REST reads for the workbench importer: name/path/ref validation, public-only check, folder listing, text-only file reads, byte/character caps, error mapping
+lib/site-templates.js     Sites caps and the four original starter templates (blank, landing, todo, tip) as static HTML/CSS/JS
+routes/auth.js            Register, resend, verify, login, logout, session, profile, password, delete-request, confirm-deletion, config, preferences
+routes/integrations.js    Integration list, OAuth start/callback, read-only action runner, disconnect
+routes/skills.js          GET /api/skills — the skill catalog with honest availability
+routes/chat.js            Models, conversations, messages, references, transcript and SSE streaming (including skill calls)
+routes/projects.js        Project CRUD/duplicate and usage overview
+routes/code.js            Code workbench draft: GET/PUT /api/code/draft (nothing is executed server-side)
+routes/repos.js           GitHub repository browsing: GET /api/repos, /api/repos/:owner/:repo/tree, /api/repos/:owner/:repo/file
+routes/sites.js           Sites API (/api/sites…), document assembly and the published / preview HTML delivery with their sandbox CSP
+tests/prompt.test.mjs     Network-free prompt assembly checks (references, context, trimming)
+tests/office.test.mjs     DOCX / XLSX / PPTX extraction and refusal checks against real ZIP fixtures
+tests/office-fixtures.mjs In-memory ZIP / OOXML builders shared by the Office unit and API tests
+tests/api.test.mjs        Worker API integration test: real routes on node:sqlite with a stubbed provider
+tests/shell.test.mjs      jsdom DOM test for sidebar recents, swipe panel, menus, Undo, the workbench/import browser, the chat skills picker and the Sites builder and pages
+public/index.html         SPA shell
+public/404.html           Standalone 404 page (served with a 404 status)
+public/theme.js           Pre-paint theme bootstrap
+public/css/*.css          Design system and workspace styles
+public/js/main.js         Route table, auth guards, metadata, mounting
+public/js/router.js       History router and link interception
+public/js/ui.js           DOM helper, icons, Markdown, modals, toasts, theme
+public/js/api.js          Fetch wrapper and SSE reader
+public/js/store.js        Session/model/preferences cache
+public/js/shell.js        Workspace sidebar, top bar, command palette, swipeable recents
+public/js/gestures.js     Shared horizontal swipe controller, haptics, reduced-motion helper
+public/js/diff.js         Pure line diff (LCS with a coarse fallback) and context collapsing for the workbench
+public/js/workbench.js    Code workbench panel: editor, autosave, runs, diff panel, code-block "Diff with scratchpad" buttons, "Import from GitHub" toggle
+public/js/repo-browser.js GitHub repository browser inside the workbench: repo list, folder tree with breadcrumbs, file pick, honest error states
+public/js/site-builder.js Sites builder component: file tabs, editor, sandboxed preview iframe, autosave, save/preview/publish/unpublish controls
+public/js/pages/sites.js  Sites list page, template-picker dialog, site cards and the builder page wired to the Sites API
+public/js/sandbox.js      Main-thread sandbox runner: starts the worker, streams output, enforces timeout/stop/output caps
+public/js/sandbox-worker.js  Module Web Worker: imports the draft as a blob module with network and messaging globals disabled
+public/js/sandbox-format.js  Sandbox limits shared by both sides and console-style value formatting
+public/js/pages/*.js      Landing, content pages, auth, verify (email link landing pages), chat, projects, sites, models, integrations, settings
+```
+
+## Data model additions
+
+`ensureSchema()` in `lib/db.js` creates the original tables and migrates older databases in place:
+
+- `conversations.pinned`, `conversations.archived`, `conversations.deleted_at` (soft delete; restorable for `DELETED_CONVERSATION_GRACE_MS` = 10 minutes, purged lazily on the next list)
+- `messages.deleted_at`, `messages.edited_at` (a deleted message keeps a tombstone row with its content cleared and status `deleted`)
+- `message_references (user_id, conversation_id, message_id, referenced_message_id)` — one row per attached reference
+- `message_bookmarks (message_id primary key, user_id, conversation_id)` — one bookmark per message per user
+- `message_tags (message_id, user_id, conversation_id, tag)` — unique per message and tag, at most 8 tags of 24 characters, normalised and de-duplicated case-insensitively
+- `schema_migrations (name primary key, applied_at)` — one-time data migrations. The only current entry, `email_verified_grandfathered`, marks accounts that existed before email confirmation existed as verified (`email_verified = 1, email_verified_at = created_at`). The update and the marker insert run as one guarded transaction (the update only applies `WHERE NOT EXISTS` the marker), so it happens exactly once per database and never sweeps up accounts created later.
+- `users.email_verified`, `users.email_verified_at` — added with `DEFAULT 0`. `optionalUser` only resolves sessions whose user has `email_verified = 1`.
+- `email_tokens (id = SHA-256 hex of the token, user_id, email, purpose 'verify' | 'delete', created_at, expires_at, used_at)` — one-time email links. Issuing a token deletes expired/used rows and any previous unused token of the same purpose for that user; consuming one is a conditional `UPDATE … WHERE id=? AND purpose=? AND used_at IS NULL AND expires_at > ?` so a link can succeed at most once.
+- `integrations (id, user_id, provider, account, scopes, access_enc, refresh_enc, expires_at, connected_at, last_used_at)` — one row per connected provider per user (`UNIQUE (user_id, provider)`). `access_enc` and `refresh_enc` hold `v1.<iv>.<ciphertext>` (base64url AES-256-GCM), never plaintext tokens. Reconnecting keeps an existing refresh token when the provider does not send a new one.
+- `integration_states (id = SHA-256 hex of the OAuth state, user_id, provider, created_at, expires_at, used_at)` — pending OAuth round-trips, valid for 10 minutes and consumed by a conditional `UPDATE` so a callback can be used at most once. Expired and used rows are pruned when the next connection starts.
+
+- `conversation_skills (conversation_id, user_id, skill, created_at, PRIMARY KEY (conversation_id, skill))` — one row per skill switched on for a conversation (at most 12). Written as a full replacement by the conversation POST/PATCH routes, deleted when a conversation is purged and when the account is deleted. Indexed on `(user_id, conversation_id)`.
+- `skill_calls (id, user_id, conversation_id, message_id, skill, provider, action, input, status, item_count, error, created_at, finished_at)` — one row per skill call the assistant made or was refused (`status` is `ok`, `error` or `refused`; `message_id` is attached to the saved reply once it exists). `input` is the cleaned search text the model passed — never tokens or raw provider payloads. Rows are deleted with their message, on conversation purge, and on account deletion. Indexed on `(user_id, conversation_id, created_at)` and `(message_id)`.
+
+- `code_drafts (user_id primary key, content, updated_at)` — the signed-in user's Sable Code workbench scratchpad, plain text, one row per account (upserted on save), at most 100,000 characters, deleted with the account. Nothing here is executed on the server.
+
+- `sites (id, user_id, name, html, css, js, template, slug UNIQUE, published_at, published_name, published_html, published_css, published_js, created_at, updated_at)` — the Sites builder. The editable draft (`name`, `html`, `css`, `js`) is stored separately from the published snapshot (`published_*` and `slug`), so saving an edit never changes a live page; `POST …/publish` copies draft to snapshot (keeping the existing slug, if any) and `POST …/unpublish` clears the snapshot, slug and `published_at`, killing the link immediately. `slug` is a random 12-character value (9 random bytes, base64url). Per-file and total caps are enforced before writing: 60,000 characters per file, 120,000 in total; at most 100 sites per account. Deleted with the account in the same batch. Indexed on `(user_id, updated_at)`.
+
+Email and email-verification endpoints:
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/auth/config` | `{ emailConfigured, emailVerification: true }`; the sign-up form uses it to say plainly when email delivery is not set up |
+| `POST /api/auth/register` | Always `202` with the same body (or `503` when email is not configured, same for every address). New address: creates an unconfirmed account and emails a link. Unconfirmed account: replaces name/password and emails a fresh link. Confirmed account: emails a "someone tried to sign up" notice, changes nothing |
+| `POST /api/auth/resend-verification` | Always `202` with the same body; emails a new link (unconfirmed) or an account-exists notice (confirmed); sends nothing for an unknown address |
+| `POST /api/auth/verify-email` | `{ token }` → confirms the address, signs the user in, returns the user and session cookie. Wrong purpose, expired, spent or unknown token → `400 token_invalid` |
+| `POST /api/auth/account/delete-request` | Signed in + current password → emails a deletion link (30 minutes). Nothing is deleted |
+| `POST /api/auth/account/confirm-deletion` | `{ token }` → deletes every owned row and the user, clears the session cookie. No session needed — the emailed token is the proof |
+
+`POST /api/auth/login` answers `403 { code: 'email_unverified' }` for an unconfirmed account only after the password checks out; the login page then offers a resend button. Changing the password deletes any pending deletion token.
+
+Conversation and message endpoints beyond the original CRUD:
+
+| Method and path | Purpose |
+| --- | --- |
+| `PATCH /api/conversations/:id` | Rename, change model or project, pin/unpin, archive/unarchive (archiving clears the pin) |
+| `DELETE /api/conversations/:id` | Soft delete; returns `deletedAt` and `undoUntil` |
+| `POST /api/conversations/:id/restore` | Undo a delete within the grace period (`410` afterwards) |
+| `GET /api/conversations/:id/transcript` | Plain-text transcript for Copy full transcript |
+| `PATCH /api/messages/:id` | Edit one of your own messages (AI replies are refused with `403`) |
+| `DELETE /api/messages/:id` | Delete a message; content is cleared and a tombstone remains |
+| `POST /api/messages/:id/bookmark` | `{ bookmarked: true \| false }`, idempotent |
+| `POST /api/messages/:id/tags` | `{ tags: string[] }`, replaces the message's tag list |
+
+All of them are scoped to the signed-in user; another user's conversation, message or reference answers `404`, and a reference from another conversation is reported as `not_found`.
+
+Code workbench draft endpoints (text only — nothing is executed):
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/code/draft` | The signed-in user's saved draft: `{ draft: { content, updatedAt } }` (`''` and `null` before the first save) |
+| `PUT /api/code/draft` | `{ content: string }` → upserts the draft and returns it. Non-text content → `400`; more than 100,000 characters → `400`; limited to 300 saves per 10 minutes per account → `429` with `Retry-After` |
+
+GitHub repository browsing endpoints (signed in, GitHub connected on Integrations; read-only; listed public repositories only; 120 requests per 10 minutes per account):
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/repos` | Public repositories of the connected GitHub account: `{ repositories: [{ fullName, name, owner, description, language, stars, updatedAt, defaultBranch }] }`. Private repositories are filtered out. |
+| `GET /api/repos/:owner/:repo/tree?path=&ref=` | One folder: `{ owner, repo, fullName, path, ref, entries: [{ name, path, type: 'dir' │ 'file', size }] }`, folders first. `400 invalid_repo` / `invalid_path` / `invalid_ref` / `not_a_directory`, `403 private_repo`, `404 not_found`, `409 empty_repo`, `429 upstream_rate_limited`. |
+| `GET /api/repos/:owner/:repo/file?path=&ref=` | One text file: `{ file: { owner, repo, fullName, path, name, size, ref, text, truncated } }`. `400 is_directory`, `403 private_repo`, `404 not_found`, `413 too_large` (over 200 KB), `415 binary` / `unsupported` (symlink, submodule), `429 upstream_rate_limited`. |
+
+All three answer `401` without a session, `503 not_configured` (naming the missing `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `TOKEN_ENCRYPTION_KEY`), `409 not_connected` / `reconnect` / `reauth` when the GitHub connection is missing, unreadable or refused by GitHub, `502 unreachable` / `provider_error` for network and other GitHub failures, and `429` with `Retry-After` past the per-account limit. The token never appears in any response, and file contents are never written to the audit log.
+
+Sites builder endpoints (all require a session and are scoped to the signed-in owner; another account's site answers `404` on every route; JSON bodies are capped at 900,000 bytes):
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/sites/templates` | `{ templates: [{ id, name, description, defaultName }] }` for `blank`, `landing`, `todo`, `tip` — names and descriptions only, never starter code |
+| `GET /api/sites` | Summaries only (no `html`/`css`/`js`), most recently updated first: `{ sites: [{ id, name, template, status: 'draft' │ 'published', slug, url, publishedName, publishedAt, hasUnpublishedChanges, createdAt, updatedAt }] }` |
+| `POST /api/sites` | `{ template?, name? }` (defaults: `blank`, the template's default name) → `201 { site }` with all three files. Unknown template → `400 unknown_template`; bad name → `400`. Audited as `site.created` with the name and template only |
+| `GET /api/sites/:id` | `{ site }` including `html`, `css`, `js`, the published snapshot's name/time and `hasUnpublishedChanges` |
+| `PUT /api/sites/:id` | `{ name, html, css, js }` → saves the draft only; the published snapshot and slug are untouched. Non-text values, a blank/over-60-character name, a file over 60,000 characters or more than 120,000 characters in total → `400`; nothing is written |
+| `POST /api/sites/:id/publish` | Copies the draft to the published snapshot; mints a slug the first time and keeps it afterwards → `{ site }`. Audited as `site.published` with `/sites/<slug>` |
+| `POST /api/sites/:id/unpublish` | Clears slug, snapshot and `publishedAt`; idempotent → `{ site }`. Audited as `site.unpublished` with the site name |
+| `DELETE /api/sites/:id` | Deletes the site and ends its public link → `{ ok: true }`. Audited as `site.deleted` with the site name |
+
+Public and preview document delivery (HTML, not JSON):
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /sites/:slug` | The published snapshot as one HTML document — no session needed; `HEAD` is allowed, other methods `405`; unknown, malformed, unpublished or deleted links are a plain `404`. Served with `Cache-Control: no-store` and the sandbox CSP described under "Website and app builder (Sites)" |
+| `GET /preview/sites/:id` | The owner's saved draft as the same kind of document, for the builder's preview iframe; `401` without a session, `404` for anyone else. `X-Frame-Options: SAMEORIGIN`, `frame-ancestors 'self'` and the same sandbox so only Sable can frame it |
+
+Create, save, publish and delete are rate limited per account: `sites:create` 30 per 10 minutes, `sites:write` 300 per 10 minutes, `sites:publish` 60 per 10 minutes (publish and unpublish share it) and `sites:delete` 60 per 10 minutes, each answering `429` with `Retry-After` past the limit.
+
+## Tests
+
+**The provider in these tests is stubbed, not live.** The development preview has no provider API key and no outbound network, so no test here — and no browser check — can reach OpenAI, Groq, OpenRouter or Ollama, and a live image, PDF or Office-file read cannot be exercised in the preview at all. Instead, `tests/api.test.mjs` and `tests/prompt.test.mjs` capture the exact request the Worker would send to a stubbed upstream provider; whether a live model answers correctly can only be confirmed after a provider API key is set on a published (or locally run) site.
+
+```bash
+npm test            # prompt assembly + Office extraction + API integration (no network, no keys)
+npm install --no-save jsdom@26
+npm run test:shell  # sidebar DOM checks in jsdom (skips cleanly if jsdom is absent)
+```
+
+- `tests/prompt.test.mjs` builds provider payloads directly and checks reference blocks, context clipping, ordering, history trimming, and native `image_url` / `file` content parts with media-aware character counts.
+- `tests/office.test.mjs` imports the real `lib/office.js` and feeds it genuine ZIP archives built in memory by `tests/office-fixtures.mjs` (stored and deflate entries, CRC-32, real central directories). It checks Word paragraphs, tabs, table cells, headers, footers and footnotes with deleted tracked-change text left out; Excel sheet names, shared strings (skipping phonetic runs), inline strings, numbers, booleans and formula results; PowerPoint slides numbered in numerical order with speaker notes and slide-number fields dropped; truncation to a requested character limit with the visible marker; and refusals with clear reasons for non-ZIP bytes, an Excel workbook renamed to `.docx`, missing workbook or presentation parts, documents with no readable text, a corrupted stored part, an encrypted entry, a zip-bomb entry claiming 9 MB, a deflated entry whose real output exceeds its claimed size and ZIP64 archives.
+- `tests/api.test.mjs` runs the real `worker.js` fetch handler against an in-memory `node:sqlite` database through a small D1 shim and a stubbed upstream provider that records the prompt it receives (the stub stands in for a live provider because the development preview has no provider API key and no outbound network). It covers schema migration, Code-surface conversations, the no-provider refusal (nothing saved), edit/bookmark/tags, sending with references (exact content and context reach the provider), reference snapshots and rows, deleted/missing/foreign references, soft delete + restore + purge, transcript export, pin/archive ordering, project routes and ownership checks, security headers and real 404 statuses, non-enumerating sign-up (byte-identical replies for new and existing addresses, account unchanged, one email each), replacement of an unconfirmed sign-up, unconfirmed sign-in returning `403` only after the right password, expired links, identical resend replies, token purpose separation, password change cancelling a pending deletion, deletion through the emailed link (every owned table including `email_tokens` plus per-user rate-limit counters, link single-use), the `503` refusals when email is not configured, and one-time grandfathering of pre-existing accounts (a legacy database is migrated, the old row becomes confirmed, and a later run of the guarded migration leaves a new unconfirmed account alone). Resend calls are intercepted by the same fetch stub, which records each email's recipient, subject and text. For integrations, the fetch stub routes OAuth token, userinfo and provider API URLs separately and the suite checks: unauthenticated `401` and six honestly unconfigured cards with no settings; `503` naming missing settings and `404` for an unknown provider; a start call returning a consent URL while storing only a hashed state; the callback exchanging the code, encrypting tokens (`access_enc` starts `v1.` and contains no plaintext), redirecting only to the fixed same-origin page, refusing a replayed state or a different/absent session without a second exchange, and handling provider denial; a Gmail action returning normalized items and sending the decrypted token upstream, with `last_used_at` and an audit row written without message content; a second user getting `409 not_connected` and being unable to disconnect the first user's row; automatic refresh of an expired access token (new token persisted and used, refresh token kept); disconnect revoking and deleting so later runs answer `409 not_connected`; an unreadable stored token answering `409 reconnect`; a provider `401` answering `409 reauth`; a missing `TOKEN_ENCRYPTION_KEY` answering `503 not_configured`; and account deletion clearing `integrations` and `integration_states` as well. No token is ever present in a list, run or error response. For attachments — which cannot be answered live in the preview because it has no provider API key and no outbound network — it checks that a PNG, a PDF and a text file reach a stubbed OpenAI request as native content parts while only name/kind/size metadata is stored, that follow-ups do not resend earlier files, that unsupported extensions, mismatched or fake signatures, malformed base64, more than three files and media over 4 MB are refused before any provider call, that `/api/models` advertises `text, image, pdf` only for GPT-4o mini, that text-only selections and Auto with no capable provider return `409 attachments_unsupported`, and that a failing capable model never fails over to text-only Groq. For Office files it checks that a Word, Excel and PowerPoint file in one message reach a text-only Groq model as three labelled plain-text blocks (tabs and table cells, sheet names, slide text and speaker notes present; deleted tracked text, the original archives and any base64 absent from the whole provider request), that the database keeps only name / kind / extension / MIME type / byte size / extracted character count with no extracted text, that reopening the conversation and its transcript never returns files or extracted text, and that a follow-up does not resend the earlier Office text. It also checks that plain text named `.docx`, PNG bytes named `.xlsx`, an Excel workbook renamed to `.docx`, a Word file renamed to `.pptx`, an image-only Word document, an encrypted document part, a zip-bomb entry, a file just over 8 MB, a corrupted stored part, a 20,000-character Word document plus two 39,000-character text files (over the 90,000-character total) and three 5.6 MB Office files (over the 16 MB combined limit) are all refused before any provider call and leave nothing saved. For the Code workbench it checks that a draft needs a session, starts empty, round-trips, clears with an empty string, is isolated per account and updated in place; that non-text, oversized and cross-site saves are refused without changing the saved draft; that exactly 100,000 characters is accepted; and that the 301st save in 10 minutes is answered `429` with `Retry-After` while another account can still save. The account-deletion test also seeds a `code_drafts` row and asserts it is gone afterwards, and the header test asserts the CSP has `script-src 'self' blob:` and `worker-src 'self'` and never `unsafe-eval` or `unsafe-inline`. For GitHub repository browsing it checks, with the GitHub API stubbed: `401` without a session, `503 not_configured` with the missing settings named, `409 not_connected` / `reconnect` / `reauth` and that none of those reach GitHub; that the repository list drops private and malformed entries, maps fields and sends the decrypted token with the right headers; folder listings (public-only metadata check first, folders before files, symlinks and submodules left out, URL-encoded paths and refs); that invalid names, paths and refs are refused before any GitHub call; that private repositories, empty repositories, folders requested as files, missing repositories, upstream rate limits, revoked tokens, server errors, unreadable replies and network failures map to their own statuses without leaking the token; that a UTF-8 file (with wrapped base64 and multi-byte characters) and an empty file import exactly, 120,000 characters are cut to 100,000 with `truncated: true`, and files over 200 KB, binary bytes, invalid UTF-8, folders, symlinks and submodules are refused; that `repo.read` / `repo.import` audit rows hold only `owner/repo/path`; and that the 121st read in 10 minutes is answered `429` with `Retry-After` without reaching GitHub while another account can still browse.
+- `tests/shell.test.mjs` mounts the real sidebar in jsdom with a stubbed `fetch` and drives it with simulated pointer events: row structure, touch swipe to open the panel, short-swipe snap-back, vertical-drag immunity, the expanded menu, rename, copy, pin, archive/unarchive, the Archived toggle, delete with confirmation and Undo, and the command palette skipping archived conversations. It also imports the real chat module to check attachment classification (text / image / PDF / Office / rejected, with legacy `.doc`, `.xls`, `.ppt` and plain `.zip` refused), file signatures (including a renamed PNG and the ZIP signature for Office files), chunked base64 encoding, and that all four bundled sample files exist, carry a genuine signature matching their type and classify like device files — the bundled DOCX sample is also run through the real server extractor to confirm its memo text is read. For the Code workbench it imports the real `diff.js`, `sandbox.js`, `sandbox-format.js`, `workbench.js` and `ui.js` modules and checks: line diffs and context collapsing (including the truncation and coarse-diff flags); console-style value formatting for circular, deeply nested, oversized and throwing values; Tab/Shift+Tab indentation and Enter auto-indent; the main-thread sandbox runner against a fake Worker (output streaming, completion, errors, Stop, a short timeout, the 400-line and 40,000-character caps, a worker that cannot start, and a crashed worker); the workbench DOM (toggle, autosave debounce, blur save, failing save, draft that opens on load, Run/Stop/error/timeout/limit/clear output, oversized draft refused, "Changes since last run" enabling after an edit and updating live, "Diff with scratchpad" as insert or replace with autosave, identical code showing no differences); and that code blocks in `renderMarkdown` output get a "Diff with scratchpad" button that passes the block's own text while keeping the Copy button. For the repository browser it imports the real `repo-browser.js` with a fake API client and checks: sizes and dates formatting; nothing fetched until the browser is opened; the loading state, repository list, folder tree (folders, file sizes, files over 200 KB disabled), breadcrumbs, "Up one folder" / "All repositories" and cached back navigation; Refresh reloading the list; closing and reopening starting from a reloaded repository list; the `409 not_connected` error with its `/app/integrations` link and working retry, a missing-folder error without that link, the `503 not_configured` hint and the offline error; a reply that arrives after closing being ignored; and, through `createWorkbench`, that "Import from GitHub" toggles the browser and opens the workbench, a picked file opens "GitHub file vs your scratchpad" without touching or saving the draft until Apply, Apply inserts or replaces and autosaves, the truncation note appears for a truncated file, identical content shows "No differences", and the toolbar button, Close button and panel collapse all close the browser and reset `aria-expanded`. The real browser run of the sandbox worker itself is a manual check, not part of this suite, and GitHub's live API is stubbed.
+
