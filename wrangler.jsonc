@@ -1,0 +1,10 @@
+{
+  "name": "sable",
+  "main": "worker.js",
+  "compatibility_date": "2026-01-01",
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*"] },
+  "d1_databases": [{ "binding": "DB" }],
+  // Sign-up, confirmation resends and emailed account-deletion links need both.
+  // Model provider keys stay optional and are not declared here.
+  "secrets": { "required": ["RESEND_API_KEY", "EMAIL_FROM"] }
+}

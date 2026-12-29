@@ -1,0 +1,12 @@
+{
+  "name": "sable-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/prompt.test.mjs && node tests/office.test.mjs && node tests/api.test.mjs",
+    "test:shell": "node tests/shell.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}

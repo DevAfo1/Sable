@@ -1,0 +1,10 @@
+{
+  "template": null,
+  "project": {
+    "name": "Sable",
+    "title": "Sable — AI workspace",
+    "kind": "AI chat workspace with accounts, projects and bring-your-own model providers",
+    "description": "Sable is a private, model-agnostic AI workspace. Email accounts, persistent conversations, projects and a registry of OpenAI-compatible providers backed by Cloudflare Workers and D1."
+  },
+  "workspace": { "runtime": "worker" }
+}
