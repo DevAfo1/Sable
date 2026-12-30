@@ -47,27 +47,11 @@
 | `frameRate` | integer | yes | 1-120. |
 | `durationSeconds` | integer | yes | 1-3600. |
 | `script` | string | no | Max 50,000 characters. |
-| `storyboard` | array | no | Array of storyboard items. |
 | `scenes` | array | no | Array of scene items. |
 | `media` | array | no | Array of media items. |
-| `narration` | object or null | no | Provider and segments. |
-| `captions` | array | no | Array of caption items. |
-| `audio` | object or null | no | Music and volume. |
-| `transitions` | array | no | Array of transition items. |
-| `brand` | object or null | no | Brand settings. |
 | `status` | enum | yes | `draft`, `ready`, or `exported`. |
 | `createdAt` | ISO-8601 string | yes | Creation time. |
 | `updatedAt` | ISO-8601 string | yes | Last update time. |
-
-### Storyboard item
-
-| Field | Type | Required | Rules |
-| --- | --- | --- | --- |
-| `sceneId` | string | yes | Scene id. |
-| `durationSeconds` | number | yes | Greater than 0. |
-| `visual` | string | yes | Visual description. |
-| `camera` | string | no | Camera note. |
-| `transition` | enum | no | `cut`, `fade`, `dip`, or `wipe`. |
 
 ### Scene item
 
@@ -90,16 +74,7 @@
 | `attribution` | string | no | Source credit. |
 | `license` | string | no | License name. |
 
-### Caption item
 
-| Field | Type | Required | Rules |
-| --- | --- | --- | --- |
-| `sceneId` | string | no | Related scene. |
-| `text` | string | yes | Caption text. |
-| `startSeconds` | number | yes | 0 or greater. |
-| `endSeconds` | number | yes | Greater than `startSeconds`. |
-
-### Transition item
 
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
@@ -129,7 +104,7 @@
 - Migration failures must leave the previous data intact.
 
 ## Storage mapping
-- `video_projects` stores top-level scalar fields and JSON for `storyboard` and `brand`.
+- `video_projects` stores top-level scalar fields.
 - `video_scenes` stores one row per scene.
 - `video_media` stores one row per media item.
 - `script`, `objective`, and `audience` are stored as text.

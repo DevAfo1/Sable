@@ -11,8 +11,6 @@ const valid = {
   status: 'ready',
   media: [{ mediaId: 'm1', source: 'pixabay', url: 'https://example.com/v.mp4', name: 'clip' }],
   scenes: [{ sceneId: 's1', startSeconds: 0, endSeconds: 5, mediaId: 'm1', caption: 'Meet Sable' }],
-  captions: [{ sceneId: 's1', text: 'Meet Sable', startSeconds: 0, endSeconds: 5 }],
-  transitions: [{ from: 's1', to: 's2', type: 'fade', durationSeconds: 0.5 }],
 }
 
 const first = validateVideoProject(valid)
@@ -20,8 +18,6 @@ assert.equal(first.errors.length, 0, 'a complete project validates')
 assert.equal(first.value.schemaVersion, SCHEMA_VERSION)
 assert.equal(first.value.media.length, 1)
 assert.equal(first.value.scenes.length, 1)
-assert.equal(first.value.captions.length, 1)
-assert.equal(first.value.transitions.length, 1)
 
 const missingTitle = validateVideoProject({ aspectRatio: '16:9' })
 assert.ok(missingTitle.errors.includes('title is required'), 'missing title is rejected')
@@ -37,13 +33,5 @@ assert.ok(badScene.errors.some((error) => error.includes('must end after it star
 
 const longTitle = validateVideoProject({ title: 'x'.repeat(121) })
 assert.ok(longTitle.errors.includes('title must be 120 characters or fewer'), 'long title is rejected')
-
-const normalized = validateVideoProject({
-  title: 'x',
-  captions: [{ text: '  hello  ', startSeconds: 0, endSeconds: 1 }],
-  transitions: [{ from: 'a', to: 'b', type: 'fade', durationSeconds: 0.5 }, { from: 'a', to: 'b', type: 'fade', durationSeconds: 0 }],
-})
-assert.equal(normalized.value.captions[0].text, 'hello')
-assert.equal(normalized.value.transitions.length, 1, 'invalid transition is dropped')
 
 console.log('video-project schema checks passed')

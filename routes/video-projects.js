@@ -17,8 +17,6 @@ function mapProject(row, scenes, media) {
     frameRate: row.frame_rate,
     durationSeconds: row.duration_seconds,
     script: row.script || '',
-    storyboard: row.storyboard ? JSON.parse(row.storyboard) : [],
-    brand: row.brand ? JSON.parse(row.brand) : null,
     status: row.status,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -96,7 +94,7 @@ export function registerVideoProjectRoutes(router) {
       ).bind(
         id, user.id, value.title, value.objective, value.audience, value.aspectRatio,
         value.width, value.height, value.frameRate, value.durationSeconds, value.script,
-        JSON.stringify(value.storyboard), value.brand ? JSON.stringify(value.brand) : null,
+        null, null,
         value.status, now, now,
       ),
     ]
@@ -154,8 +152,8 @@ export function registerVideoProjectRoutes(router) {
          WHERE id = ? AND user_id = ?`,
       ).bind(
         value.title, value.objective, value.audience, value.aspectRatio, value.width, value.height,
-        value.frameRate, value.durationSeconds, value.script, JSON.stringify(value.storyboard),
-        value.brand ? JSON.stringify(value.brand) : null, value.status, now, ctx.params.id, user.id,
+        value.frameRate, value.durationSeconds, value.script, null,
+        null, value.status, now, ctx.params.id, user.id,
       ),
       ctx.env.DB.prepare('DELETE FROM video_scenes WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id),
       ctx.env.DB.prepare('DELETE FROM video_media WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id),
