@@ -1,0 +1,604 @@
+      const data = await api(`/api/conversations/${encodeURIComponent(conversation.id)}`, { method: 'PATCH', body: { skills: [...next] } })
+      if (Array.isArray(data?.skills)) {
+        enabledSkills = new Set(data.skills)
+        renderSkillsButton()
+        renderSkillsMenu()
+      }
+    } catch (error) {
+      // Put the switch back the way it was and say why.
+      enabledSkills = previous
+      renderSkillsButton()
+      renderSkillsMenu()
+      toast(error.message || 'Could not save the skill selection.', 'error')
+    }
+  }
+
+  function toggleSkillsMenu(force) {
+    if (!skillsMenu) return
+    const willOpen = typeof force === 'boolean' ? force : skillsMenu.hasAttribute('hidden')
+    if (streaming) return
+    if (willOpen) {
+      // Opening the skills menu closes the other menus without closing itself.
+      modelMenu.setAttribute('hidden', '')
+      modelBtn.setAttribute('aria-expanded', 'false')
+      const menu = document.getElementById('conversation-menu')
+      if (menu) menu.setAttribute('hidden', '')
+      document.getElementById('conversation-menu-btn')?.setAttribute('aria-expanded', 'false')
+      closeAttachMenu()
+      renderSkillsMenu()
+      skillsMenu.removeAttribute('hidden')
+    } else {
+      skillsMenu.setAttribute('hidden', '')
+    }
+    skillsBtn.setAttribute('aria-expanded', String(willOpen))
+  }
+
+  /* -------------------------------- Composer -------------------------------- */
+
+  skillsCountEl = h('span', { class: 'skills-count', hidden: true })
+  skillsBtn = h('button', {
+    type: 'button', class: 'btn btn-ghost btn-icon composer-skills-btn', id: 'composer-skills-btn',
+    'aria-label': 'Skills: none on', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': 'composer-skills-menu',
+    title: 'Skills in this conversation',
+    onClick: (event) => { event.stopPropagation(); toggleSkillsMenu() },
+  }, icon('layers', 18), skillsCountEl)
+  skillsMenu = h('div', { class: 'menu skills-menu', id: 'composer-skills-menu', role: 'menu', 'aria-label': 'Skills', hidden: true })
+  skillsWrap = h('div', { class: 'menu-wrap', id: 'composer-skills-wrap', onKeydown: (event) => {
+    if (event.key === 'Escape' && skillsMenu && !skillsMenu.hasAttribute('hidden')) {
+      event.preventDefault()
+      closeSkillsMenu()
+      skillsBtn.focus()
+    }
+  } }, skillsBtn, skillsMenu)
+
+  textarea = h('textarea', { id: 'composer-input', rows: '1', placeholder: meta.placeholder, 'aria-label': 'Message', enterkeyhint: 'send', maxlength: '12000' })
+  composerAttachments = h('div', { class: 'composer-attachments', hidden: true })
+  const composerWarning = h('p', { class: 'composer-warning', role: 'status', hidden: true }, icon('alert', 14), h('span'))
+  refsBar = h('div', { class: 'composer-refs', hidden: true })
+  refsStatus = h('span', { class: 'sr-only', role: 'status', 'aria-live': 'polite' })
+  const fileInput = h('input', { type: 'file', id: 'composer-file-input', hidden: true, multiple: true, accept: ACCEPT, tabindex: '-1', onChange: handleFiles })
+  attachBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-icon', id: 'composer-attach-btn', 'aria-label': 'Attach files', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': 'composer-attach-menu', title: 'Attach text files, images (PNG, JPEG, WebP, GIF), a PDF, or Word, Excel or PowerPoint files (.docx, .xlsx, .pptx). Up to 3 files; images and PDFs up to 4 MB each, Office files up to 8 MB each.', onClick: (event) => { event.stopPropagation(); toggleAttachMenu() } }, icon('paperclip', 18))
+  attachMenu = h('div', { class: 'menu attach-menu', id: 'composer-attach-menu', role: 'menu', 'aria-label': 'Attach files', hidden: true },
+    h('button', {
+      type: 'button', class: 'menu-item', role: 'menuitem', id: 'attach-choose-files',
+      onClick: () => { closeAttachMenu(); fileInput.click() },
+    }, icon('paperclip', 16), h('span', { class: 'grow' }, 'Choose files…', h('small', null, 'Text, image, PDF or Office file from this device'))),
+    h('p', { class: 'menu-head' }, 'Or try a bundled sample'),
+    ...SAMPLE_FILES.map((sample) => h('button', {
+      type: 'button', class: 'menu-item', role: 'menuitem', 'data-attach-sample': sample.key, id: `attach-sample-${sample.key}`,
+      onClick: () => chooseSample(sample.key),
+    }, icon(sample.icon, 16), h('span', { class: 'grow' }, sample.label, h('small', null, sample.note)))),
+    h('p', { class: 'menu-note' }, 'Sample files are real files that go through the same picker checks as a file from your device. Send stays disabled until a model provider is connected.'),
+  )
+  const attachWrap = h('div', { class: 'menu-wrap', id: 'composer-attach-wrap', onKeydown: (event) => {
+    if (event.key === 'Escape' && attachMenu && !attachMenu.hasAttribute('hidden')) {
+      event.preventDefault()
+      attachBtn.focus()
+      closeAttachMenu()
+    }
+  } }, attachBtn, attachMenu)
+  sendBtn = h('button', { type: 'button', class: 'btn btn-primary btn-icon composer-send', 'aria-label': 'Send message', onClick: () => { if (streaming) stopStreaming(); else sendMessage() } }, icon('arrowup', 17))
+
+  bannerEl = h('div', { class: 'provider-inline', role: 'status', hidden: true },
+    icon('alert', 17),
+    h('span', { class: 'grow', id: 'provider-banner-text' }),
+    h('a', { class: 'btn btn-secondary btn-sm', href: '/app/models', 'data-link': '' }, 'Model setup'),
+  )
+  bannerText = bannerEl.querySelector('#provider-banner-text')
+
+  function updateBanner() {
+    if (!configured) {
+      bannerText.replaceChildren(h('strong', null, 'No model provider is connected. '), 'Add a provider key to your deployment, then reload this page. Conversations and projects still work without one.')
+      bannerEl.hidden = false
+      return
+    }
+    const blocked = selectedUnavailable()
+    if (blocked) {
+      bannerText.replaceChildren(h('strong', null, `${blocked.label} needs ${blocked.requirement}. `), 'Pick another model or Auto to send messages.')
+      bannerEl.hidden = false
+      return
+    }
+    bannerEl.hidden = true
+  }
+
+  function pendingMediaKinds() {
+    return [...new Set(pendingAttachments.filter((file) => file.kind === 'image' || file.kind === 'pdf').map((file) => file.kind))]
+  }
+
+  function mediaWords(kinds) {
+    if (kinds.length === 2) return 'images or PDFs'
+    return kinds[0] === 'pdf' ? 'PDFs' : 'images'
+  }
+
+  /** Plain-language reason the current model choice cannot read the pending images/PDFs. */
+  function attachmentSupportProblem() {
+    const kinds = pendingMediaKinds()
+    if (!kinds.length || !configured || selectedUnavailable()) return null
+    const accepts = (model) => kinds.every((kind) => (model.modalities || []).includes(kind))
+    if (selectedModel === 'auto' && available().some(accepts)) return null
+    if (selectedModel !== 'auto' && accepts(modelById(models, selectedModel) || {})) return null
+    const words = mediaWords(kinds)
+    const capable = models.filter(accepts)
+    const ready = capable.filter((model) => model.available).map((model) => model.label)
+    const missing = capable.filter((model) => !model.available).map((model) => `${model.label} (needs ${model.requirement})`)
+    if (selectedModel === 'auto') {
+      return `None of the connected models can read ${words}. Connect ${missing.join(' or ') || 'a model that supports them'}, or remove the attachment.`
+    }
+    const label = modelById(models, selectedModel)?.label || 'This model'
+    return ready.length
+      ? `${label} cannot read ${words}. Switch to ${ready.join(' or ')}, or remove the attachment.`
+      : `${label} cannot read ${words}. Connect ${missing.join(' or ') || 'a model that supports them'}, or remove the attachment.`
+  }
+
+  function updateAttachmentSupport() {
+    const problem = streaming ? null : attachmentSupportProblem()
+    composerWarning.hidden = !problem
+    if (problem) composerWarning.lastElementChild.textContent = problem
+  }
+
+  function canSend() {
+    if (streaming) return true
+    if (!configured) return false
+    if (selectedUnavailable()) return false
+    if (attachmentSupportProblem()) return false
+    return true
+  }
+
+  function syncSend() {
+    updateAttachmentSupport()
+    sendBtn.classList.toggle('is-stop', streaming)
+    sendBtn.disabled = !canSend()
+    sendBtn.replaceChildren(icon(streaming ? 'stop' : 'arrowup', 17))
+    sendBtn.setAttribute('aria-label', streaming ? 'Stop generating' : 'Send message')
+    sendBtn.title = streaming ? 'Stop generating' : 'Send message'
+    attachBtn.disabled = streaming
+    if (skillsBtn) skillsBtn.disabled = streaming
+    if (streaming) {
+      closeAttachMenu()
+      closeSkillsMenu()
+    }
+  }
+
+  function autoGrow() {
+    textarea.style.height = 'auto'
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 200)}px`
+  }
+
+  function renderAttachmentChips() {
+    composerAttachments.replaceChildren(...pendingAttachments.map((file, index) => h('span', { class: 'chip' },
+      file.kind === 'image'
+        ? h('img', { class: 'chip-thumb', src: `data:${file.mime};base64,${file.data}`, alt: '' })
+        : icon(attachmentIcon(file), 14),
+      h('span', { class: 'chip-name' }, file.name),
+      h('span', { class: 'chip-kind' }, file.kind === 'text' ? 'Text' : attachmentKindLabel(file)),
+      h('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove ${file.name}`, onClick: () => { pendingAttachments.splice(index, 1); renderAttachmentChips() } }, icon('x', 12)),
+    )))
+    composerAttachments.hidden = pendingAttachments.length === 0
+    syncSend()
+  }
+
+  async function handleFiles() {
+    const chosen = [...(fileInput.files || [])]
+    fileInput.value = ''
+    if (!chosen.length) return
+    await ingestFiles(chosen)
+  }
+
+  /**
+   * Fetch a bundled sample, wrap it in a real File and hand it to the hidden
+   * input so its change event runs the exact same path as the device picker.
+   */
+  async function chooseSample(key) {
+    const sample = SAMPLE_FILES.find((item) => item.key === key)
+    if (!sample || streaming) return
+    closeAttachMenu()
+    if (pendingAttachments.length >= MAX_ATTACHMENTS) {
+      toast(`You can attach up to ${MAX_ATTACHMENTS} files per message.`, 'error')
+      textarea.focus()
+      return
+    }
+    let response
+    try {
+      response = await fetch(sample.path, { credentials: 'same-origin' })
+    } catch {
+      toast(`${sample.label} could not be loaded. Check your connection and try again.`, 'error')
+      return
+    }
+    if (!response.ok) {
+      toast(`${sample.label} could not be loaded (${response.status}).`, 'error')
+      return
+    }
+    let file
+    try {
+      file = new File([await response.blob()], sample.name, { type: sample.type })
+    } catch {
+      toast(`${sample.label} could not be read.`, 'error')
+      return
+    }
+    try {
+      const transfer = new DataTransfer()
+      transfer.items.add(file)
+      fileInput.files = transfer.files
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+    } catch {
+      // Very old browsers without DataTransfer: feed the same File in directly.
+      await ingestFiles([file])
+    }
+  }
+
+  async function ingestFiles(chosen) {
+    let room = MAX_ATTACHMENTS - pendingAttachments.length
+    if (room <= 0) { toast(`You can attach up to ${MAX_ATTACHMENTS} files per message.`, 'error'); return }
+    if (chosen.length > room) toast(`Only the first ${room} file(s) were added — the limit is ${MAX_ATTACHMENTS} per message.`, 'info')
+    for (const file of chosen.slice(0, room)) {
+      const ext = extensionOf(file.name)
+      const kind = kindOfFile(file.name)
+      const name = file.name.slice(0, 120)
+      if (!kind) { toast(`${file.name} is not a supported file. Attach text files, PNG, JPEG, WebP or GIF images, a PDF, or a Word, Excel or PowerPoint file (.docx, .xlsx, .pptx).`, 'error'); continue }
+      if (kind === 'text') {
+        if (file.size > 400_000) { toast(`${file.name} is too large. Keep text attachments under 40,000 characters.`, 'error'); continue }
+        let text
+        try { text = await file.text() } catch { toast(`${file.name} could not be read.`, 'error'); continue }
+        if (text.length > MAX_ATTACHMENT_CHARS) { toast(`${file.name} has more than ${MAX_ATTACHMENT_CHARS.toLocaleString()} characters.`, 'error'); continue }
+        const total = pendingAttachments.reduce((sum, item) => sum + (item.kind === 'text' ? item.text.length : 0), 0) + text.length
+        if (total > MAX_ATTACHMENT_TOTAL) { toast('Those files exceed the 90,000 character total. Remove one and try again.', 'error'); continue }
+        pendingAttachments.push({ name, kind: 'text', text })
+        room--
+        continue
+      }
+      if (kind === 'office') {
+        // Office files are uploaded as-is; the server checks the document type and extracts text.
+        if (file.size > MAX_OFFICE_BYTES) { toast(`${file.name} is larger than 8 MB. Word, Excel and PowerPoint files can be at most 8 MB each.`, 'error'); continue }
+        const officeTotal = pendingAttachments.reduce((sum, item) => sum + (item.kind === 'office' ? item.bytes : 0), 0) + file.size
+        if (officeTotal > MAX_OFFICE_TOTAL_BYTES) { toast('Office files can total at most 16 MB per message. Remove one and try again.', 'error'); continue }
+        let officeBuffer
+        try { officeBuffer = await file.arrayBuffer() } catch { toast(`${file.name} could not be read.`, 'error'); continue }
+        const officeBytes = new Uint8Array(officeBuffer)
+        if (!validFileSignature(ext, officeBytes)) {
+          toast(`${file.name} is not a valid ${ext.toUpperCase()} file. Its contents do not match its extension.`, 'error')
+          continue
+        }
+        pendingAttachments.push({ name, kind: 'office', ext, mime: OFFICE_TYPES[ext], bytes: officeBytes.length, data: bytesToBase64(officeBuffer) })
+        room--
+        continue
+      }
+      // Images and PDFs travel as base64 bytes and are sent as native model inputs.
+      if (file.size > MAX_MEDIA_BYTES) { toast(`${file.name} is larger than 4 MB. Images and PDFs can be at most 4 MB each.`, 'error'); continue }
+      const mediaTotal = pendingAttachments.reduce((sum, item) => sum + (item.kind === 'text' ? 0 : item.kind === 'office' ? 0 : item.bytes), 0) + file.size
+      if (mediaTotal > MAX_MEDIA_TOTAL_BYTES) { toast('Images and PDFs can total at most 8 MB per message. Remove one and try again.', 'error'); continue }
+      let buffer
+      try { buffer = await file.arrayBuffer() } catch { toast(`${file.name} could not be read.`, 'error'); continue }
+      const bytes = new Uint8Array(buffer)
+      if (!validFileSignature(ext, bytes)) {
+        toast(`${file.name} is not a valid ${kind === 'pdf' ? 'PDF file' : `${ext.toUpperCase()} image`}. Its contents do not match its extension.`, 'error')
+        continue
+      }
+      pendingAttachments.push({
+        name, kind, mime: kind === 'pdf' ? 'application/pdf' : IMAGE_TYPES[ext], bytes: bytes.length, data: bytesToBase64(buffer),
+      })
+      room--
+    }
+    renderAttachmentChips()
+    textarea.focus()
+  }
+
+  textarea.addEventListener('input', autoGrow)
+  textarea.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault()
+      if (!streaming) sendMessage()
+    }
+  })
+
+  composerEl = h('div', { class: 'composer' },
+    refsBar,
+    composerAttachments,
+    textarea,
+    h('div', { class: 'composer-row' },
+      h('div', { class: 'composer-tools' }, skillsWrap, attachWrap, fileInput, refsStatus),
+      sendBtn,
+    ),
+  )
+  const composerDock = h('div', { class: 'composer-dock' },
+    h('div', { class: 'composer-inner' },
+      bannerEl,
+      composerEl,
+      composerWarning,
+      h('p', { class: 'composer-hint' },
+        h('span', { class: 'desktop-only' }, 'Enter to send · Shift+Enter for a new line · '), 'Swipe a message right to reference it',
+      ),
+    ),
+  )
+
+  // Sable Code only: the workbench (JavaScript editor, in-browser sandbox,
+  // diffs). The draft is fetched before the conversation renders so code-block
+  // "Diff with scratchpad" buttons and the panel open with the saved text.
+  if (surface === 'code') {
+    let savedDraft = ''
+    try {
+      const data = await api('/api/code/draft')
+      if (typeof data?.draft?.content === 'string') savedDraft = data.draft.content
+    } catch {
+      // The workbench still works without a loaded draft; saving reports its own error.
+    }
+    workbench = createWorkbench({
+      draft: savedDraft,
+      startOpen: savedDraft.length > 0,
+      onSave: async (content) => { await api('/api/code/draft', { method: 'PUT', body: { content } }) },
+    })
+  }
+
+  const pageBody = h('div', { class: 'chat-page' }, chatScroll, workbench ? workbench.el : null, composerDock)
+
+  // Scrolling or tapping elsewhere dismisses open panels and menus.
+  chatScroll.addEventListener('scroll', () => { closeAllPanels() }, { passive: true })
+  document.addEventListener('pointerdown', (event) => {
+    if (!workspaceEl?.isConnected) return
+    if (openMenuEl && !openMenuEl.contains(event.target)) closeContextMenu()
+    if (!event.target.closest?.('.msg')) closeOtherPanels(null)
+  })
+  window.addEventListener('resize', () => closeAllPanels())
+
+  /* ------------------------------ Streaming -------------------------------- */
+
+  function stopStreaming() {
+    abortCtrl?.abort()
+  }
+
+  function makeStreamingNode(message) {
+    const body = h('div', { class: 'msg-body' })
+    const skillsHost = h('div', { class: 'msg-skills-host' })
+    const who = h('div', { class: 'msg-who' }, h('strong', null, meta.assistant), h('span', { class: 'who-model' }), h('span', null, 'now'))
+    const main = h('div', { class: 'msg-main' }, who, body, skillsHost)
+    const el = h('article', { class: 'msg msg-assistant', 'data-role': 'assistant' },
+      h('span', { class: 'msg-avatar', 'aria-hidden': 'true' }, icon(meta.iconName, 16)),
+      main,
+    )
+    buildAssistantBody(body, message, true)
+    return { el, body, who, skillsHost }
+  }
+
+  function scheduleStreamRender() {
+    if (frame) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      const draft = assistantDraft
+      if (!draft) return
+      buildAssistantBody(draft.body, draft.message, draft.message.status === 'streaming')
+      renderSkillCalls(draft.skillsHost, draft.message.skillCalls)
+      scrollToEnd()
+    })
+  }
+
+  function finalizeDraft(done) {
+    const draft = assistantDraft
+    if (!draft) return
+    assistantDraft = null
+    const message = draft.message
+    if (done) {
+      if (done.assistantMessageId) message.id = done.assistantMessageId
+      if (done.model) message.model = done.model
+      message.status = done.status || 'complete'
+      if (done.error) message.meta = { ...(message.meta || {}), error: done.error }
+      // The server's log is the record of what ran; it replaces the live rows.
+      if (Array.isArray(done.skillCalls)) message.skillCalls = done.skillCalls
+      message.createdAt = done.createdAt || message.createdAt
+      const modelTag = done.label ? h('span', { class: 'badge' }, done.label) : assistantModelBadge(message)
+      draft.who.querySelector('.who-model')?.replaceWith(modelTag)
+    } else {
+      message.status = 'error'
+    }
+    // A call still marked running when the stream ended never reported back.
+    if (Array.isArray(message.skillCalls)) {
+      message.skillCalls = message.skillCalls.map((call) => call.status === 'running'
+        ? { ...call, status: 'error', error: 'This skill call did not report back before the reply ended.' }
+        : call)
+    }
+    const body = message.content ? message.meta?.error || (message.status === 'error' ? 'This reply was interrupted.' : null) : null
+    if (message.status === 'error' && !message.content) {
+      buildAssistantBody(draft.body, { content: '', status: 'error' }, false)
+      message.meta = { ...(message.meta || {}), error: message.meta?.error || 'This reply was interrupted before any text arrived.' }
+    } else {
+      buildAssistantBody(draft.body, message, false)
+    }
+    renderSkillCalls(draft.skillsHost, message.skillCalls)
+    draft.el.querySelector('.msg-actions')?.remove()
+    draft.el.querySelector('.msg-main')?.appendChild(actionsRow(message))
+    void body
+    // Swap the streaming bubble for a fully interactive message row.
+    if (message.id && message.content) {
+      const replacement = messageNode(message)
+      draft.el.replaceWith(replacement)
+      scrollToEnd()
+    }
+  }
+
+  async function sendMessage() {
+    if (streaming) return
+    const content = textarea.value.trim()
+    const files = pendingAttachments.slice()
+    const references = pendingReferences.slice()
+    if (!content && !files.length) { textarea.focus(); return }
+    if (!configured) { toast('Connect a model provider before sending a message.', 'error'); return }
+    const blocked = selectedUnavailable()
+    if (blocked) { toast(`${blocked.label} is not connected. Pick another model or Auto.`, 'error'); return }
+
+    closeAllPanels()
+    const metaObject = {}
+    if (files.length) metaObject.attachments = files.map((file) => ({ name: file.name, kind: file.kind }))
+    if (references.length) {
+      metaObject.references = references.map((ref) => ({ id: ref.id, role: ref.role, author: ref.author, createdAt: ref.createdAt, excerpt: ref.excerpt }))
+    }
+    const tempUser = {
+      id: `temp-${Date.now()}`, role: 'user', content, createdAt: Date.now(), status: 'complete',
+      meta: Object.keys(metaObject).length ? metaObject : null,
+    }
+    if (!messages.length) chatInner.replaceChildren()
+    messages.push(tempUser)
+    const tempUserNode = messageNode(tempUser)
+    chatInner.appendChild(tempUserNode)
+
+    const assistant = { id: null, role: 'assistant', content: '', status: 'streaming', model: null, createdAt: Date.now(), skillCalls: [] }
+    const streamNode = makeStreamingNode(assistant)
+    assistantDraft = { message: assistant, ...streamNode }
+    messages.push(assistant)
+    chatInner.appendChild(streamNode.el)
+
+    textarea.value = ''
+    autoGrow()
+    pendingAttachments = []
+    pendingReferences = []
+    renderAttachmentChips()
+    renderReferencesBar()
+    streaming = true
+    abortCtrl = new AbortController()
+    syncSend()
+    scrollToEnd(true)
+
+    let convId = conversation?.id
+    let createdConversation = false
+    let sawMeta = false
+    try {
+      if (!conversation) {
+        // Skills switched on before the first message travel with the new conversation.
+        const createBody = { surface, model: selectedModel, projectId: projectId || undefined }
+        if (enabledSkills.size) createBody.skills = [...enabledSkills]
+        const data = await api('/api/conversations', { method: 'POST', body: createBody })
+        conversation = data.conversation
+        convId = conversation.id
+        createdConversation = true
+        if (Array.isArray(data.skills)) {
+          enabledSkills = new Set(data.skills)
+          renderSkillsButton()
+        }
+        history.replaceState(null, '', `/app/${surface}/${conversation.id}`)
+        refreshRecents(workspaceEl, conversation.id)
+      }
+      const payload = { content, model: selectedModel, attachments: files }
+      if (references.length) payload.references = references.map((ref) => ref.id)
+      await streamChat(convId, payload, {
+        signal: abortCtrl.signal,
+        onMeta: (info) => {
+          sawMeta = true
+          const draft = assistantDraft
+          if (draft) {
+            draft.message.model = info.model
+            draft.who.querySelector('.who-model')?.replaceWith(h('span', { class: 'badge' }, info.fallback ? `${info.label} · fallback` : info.label))
+          }
+          if (info.userMessageId) {
+            tempUser.id = info.userMessageId
+            tempUserNode.id = `message-${info.userMessageId}`
+            tempUserNode.dataset.messageId = info.userMessageId
+            if (messageEls.get(tempUser.id)) messageEls.delete(tempUser.id)
+          }
+          if (info.title && conversation) {
+            conversation.title = info.title
+            syncTopbarTitle()
+          }
+        },
+        onDelta: (payloadDelta) => {
+          const draft = assistantDraft
+          if (!draft || typeof payloadDelta.text !== 'string') return
+          draft.message.content += payloadDelta.text
+          scheduleStreamRender()
+        },
+        onSkillStart: (info) => {
+          const draft = assistantDraft
+          if (!draft || !info) return
+          if (!Array.isArray(draft.message.skillCalls)) draft.message.skillCalls = []
+          draft.message.skillCalls.push({
+            id: info.callId, skill: info.skill, skillName: info.skillName, provider: info.provider,
+            providerName: info.providerName, input: info.input ?? null, status: 'running', itemCount: null, error: null,
+          })
+          scheduleStreamRender()
+        },
+        onSkillResult: (info) => {
+          const draft = assistantDraft
+          if (!draft || !info) return
+          if (!Array.isArray(draft.message.skillCalls)) draft.message.skillCalls = []
+          const index = draft.message.skillCalls.findIndex((call) => call.id === info.id)
+          if (index >= 0) draft.message.skillCalls[index] = info
+          else draft.message.skillCalls.push(info)
+          scheduleStreamRender()
+        },
+        onDone: (done) => {
+          finalizeDraft(done)
+        },
+      })
+    } catch (error) {
+      const draft = assistantDraft
+      const wasAborted = error?.name === 'AbortError' || abortCtrl?.signal.aborted
+      if (draft) {
+        if (wasAborted && draft.message.content) {
+          finalizeDraft({ status: 'error', error: 'Stopped. The reply above is only partial.', model: draft.message.model })
+        } else if (wasAborted || !sawMeta) {
+          // Nothing was saved on the server: remove both optimistic bubbles and restore the draft.
+          draft.el.remove()
+          tempUserNode.remove()
+          messages = messages.filter((item) => item !== draft.message && item !== tempUser)
+          if (!messages.length) chatInner.appendChild(emptyState())
+          if (!wasAborted) {
+            textarea.value = content
+            pendingAttachments = files
+            pendingReferences = references
+            renderAttachmentChips()
+            renderReferencesBar()
+            autoGrow()
+            toast(error.message || 'The message could not be sent.', 'error')
+            if (error?.status === 409) {
+              updateBanner()
+              if (error.data?.code === 'reference_unavailable') {
+                // Drop references the server says are gone and say exactly which ones.
+                const unavailable = new Set((error.data.missing || []).map((item) => item.id))
+                if (unavailable.size) {
+                  pendingReferences = pendingReferences.filter((ref) => !unavailable.has(ref.id))
+                  renderReferencesBar()
+                  refsStatus.textContent = 'A referenced message is no longer available and was removed from your references.'
+                }
+              }
+            }
+          }
+        } else {
+          finalizeDraft({ status: 'error', error: 'The connection was interrupted before the reply finished.' })
+        }
+      } else if (!wasAborted) {
+        toast(error.message || 'Something went wrong while sending.', 'error')
+      }
+      if (createdConversation && conversation) refreshRecents(workspaceEl, conversation.id)
+    } finally {
+      streaming = false
+      abortCtrl = null
+      syncSend()
+      scrollToEnd()
+      if (conversation) refreshRecents(workspaceEl, conversation.id)
+    }
+  }
+
+  /* ------------------------------- Assemble -------------------------------- */
+
+  renderHistory()
+  renderModelButton()
+  renderSkillsButton()
+  updateBanner()
+  syncSend()
+  autoGrow()
+
+  workspaceEl = await workspaceShell({
+    active: surface,
+    title: titleNode,
+    sub: meta.tagline,
+    actions: [modelWrap, convMenu].filter(Boolean),
+    activeConversationId: conversation?.id || null,
+    children: pageBody,
+  })
+  if (messages.length) document.title = `${conversation?.title || meta.assistant} · Sable`
+
+  // Initial scroll to the latest message, and focus the composer on desktop when there is a provider.
+  requestAnimationFrame(() => {
+    chatScroll.scrollTop = chatScroll.scrollHeight
+    if (!messages.length) chatScroll.scrollTop = 0
+  })
+  if (window.matchMedia('(min-width: 921px)').matches && configured) textarea.focus()
+
+  return workspaceEl
+}
