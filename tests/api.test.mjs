@@ -4109,6 +4109,22 @@ await test('code workspace: create, list, file CRUD, preview, run honestly when 
 })
 
 
+
+await test('code workspace: bad SANDBOX_URL is reported as not_configured, not a hang', async () => {
+  const alice = await register('Alice BadSandbox', 'alice-badsb@example.test', { ip: 'ip-alice-badsb' })
+  const created = await call('POST', '/api/code/projects', { cookie: alice.cookie, ip: 'ip-alice-badsb', body: { name: 'Demo' } })
+  const projectId = created.data.project.id
+  const badEnv = { ...env, SANDBOX_URL: 'not a url', SANDBOX_TOKEN: 'tok' }
+  const run = await call('POST', '/api/code/run', { cookie: alice.cookie, ip: 'ip-alice-badsb', withEnv: badEnv, body: { projectId } })
+  assert.equal(run.status, 503)
+  assert.equal(run.data.code, 'not_configured')
+  const badProtoEnv = { ...env, SANDBOX_URL: 'ftp://example.com', SANDBOX_TOKEN: 'tok' }
+  const run2 = await call('POST', '/api/code/run', { cookie: alice.cookie, ip: 'ip-alice-badsb', withEnv: badProtoEnv, body: { projectId } })
+  assert.equal(run2.status, 503)
+  assert.equal(run2.data.code, 'not_configured')
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch

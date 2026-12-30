@@ -209,12 +209,27 @@ export function registerWorkspaceRoutes(router) {
     }
     const command = typeof body.command === 'string' ? body.command : ''
     const task = typeof body.task === 'string' ? body.task : 'run'
+    // Validate the sandbox URL before any fetch so a bad value cannot hang or
+    // misdirect the Worker.
+    let sandboxEndpoint
+    try {
+      sandboxEndpoint = new URL('/run', sandboxUrl)
+    } catch {
+      throw new ApiError(503, 'Server-side code execution is not set up on this deployment.', {
+        code: 'not_configured', missing: ['SANDBOX_URL'],
+      })
+    }
+    if (sandboxEndpoint.protocol !== 'http:' && sandboxEndpoint.protocol !== 'https:') {
+      throw new ApiError(503, 'Server-side code execution is not set up on this deployment.', {
+        code: 'not_configured', missing: ['SANDBOX_URL'],
+      })
+    }
     const started = Date.now()
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 25000)
     let response
     try {
-      response = await fetch(new URL('/run', sandboxUrl).toString(), {
+      response = await fetch(sandboxEndpoint.toString(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sandboxToken}` },
         body: JSON.stringify({ files, command, task, timeoutMs: 25000 }),
