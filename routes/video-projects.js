@@ -88,29 +88,31 @@ export function registerVideoProjectRoutes(router) {
 
     const id = uuid()
     const now = Date.now()
-    await ctx.env.DB.prepare(
-      `INSERT INTO video_projects
-       (id, user_id, title, objective, audience, aspect_ratio, width, height, frame_rate, duration_seconds, script, storyboard, brand, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      id, user.id, value.title, value.objective, value.audience, value.aspectRatio,
-      value.width, value.height, value.frameRate, value.durationSeconds, value.script,
-      JSON.stringify(value.storyboard), value.brand ? JSON.stringify(value.brand) : null,
-      value.status, now, now,
-    ).run()
-
+    const statements = [
+      ctx.env.DB.prepare(
+        `INSERT INTO video_projects
+         (id, user_id, title, objective, audience, aspect_ratio, width, height, frame_rate, duration_seconds, script, storyboard, brand, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        id, user.id, value.title, value.objective, value.audience, value.aspectRatio,
+        value.width, value.height, value.frameRate, value.durationSeconds, value.script,
+        JSON.stringify(value.storyboard), value.brand ? JSON.stringify(value.brand) : null,
+        value.status, now, now,
+      ),
+    ]
     for (const scene of value.scenes) {
-      await ctx.env.DB.prepare(
+      statements.push(ctx.env.DB.prepare(
         `INSERT INTO video_scenes (id, project_id, user_id, scene_id, start_seconds, end_seconds, media_id, caption, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(uuid(), id, user.id, scene.sceneId, scene.startSeconds, scene.endSeconds, scene.mediaId || null, scene.caption, now, now).run()
+      ).bind(uuid(), id, user.id, scene.sceneId, scene.startSeconds, scene.endSeconds, scene.mediaId || null, scene.caption, now, now))
     }
     for (const item of value.media) {
-      await ctx.env.DB.prepare(
+      statements.push(ctx.env.DB.prepare(
         `INSERT INTO video_media (id, project_id, user_id, media_id, source, url, name, attribution, license, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(uuid(), id, user.id, item.mediaId, item.source, item.url, item.name, item.attribution, item.license, now).run()
+      ).bind(uuid(), id, user.id, item.mediaId, item.source, item.url, item.name, item.attribution, item.license, now))
     }
+    await ctx.env.DB.batch(statements)
 
     await audit(ctx.env, {
       userId: user.id, action: 'video_project.create', detail: value.title, ip: clientIp(ctx.request),
@@ -145,31 +147,32 @@ export function registerVideoProjectRoutes(router) {
     )
 
     const now = Date.now()
-    await ctx.env.DB.prepare(
-      `UPDATE video_projects
-       SET title = ?, objective = ?, audience = ?, aspect_ratio = ?, width = ?, height = ?, frame_rate = ?, duration_seconds = ?, script = ?, storyboard = ?, brand = ?, status = ?, updated_at = ?
-       WHERE id = ? AND user_id = ?`,
-    ).bind(
-      value.title, value.objective, value.audience, value.aspectRatio, value.width, value.height,
-      value.frameRate, value.durationSeconds, value.script, JSON.stringify(value.storyboard),
-      value.brand ? JSON.stringify(value.brand) : null, value.status, now, ctx.params.id, user.id,
-    ).run()
-
-    await ctx.env.DB.prepare('DELETE FROM video_scenes WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id).run()
-    await ctx.env.DB.prepare('DELETE FROM video_media WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id).run()
-
+    const statements = [
+      ctx.env.DB.prepare(
+        `UPDATE video_projects
+         SET title = ?, objective = ?, audience = ?, aspect_ratio = ?, width = ?, height = ?, frame_rate = ?, duration_seconds = ?, script = ?, storyboard = ?, brand = ?, status = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`,
+      ).bind(
+        value.title, value.objective, value.audience, value.aspectRatio, value.width, value.height,
+        value.frameRate, value.durationSeconds, value.script, JSON.stringify(value.storyboard),
+        value.brand ? JSON.stringify(value.brand) : null, value.status, now, ctx.params.id, user.id,
+      ),
+      ctx.env.DB.prepare('DELETE FROM video_scenes WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id),
+      ctx.env.DB.prepare('DELETE FROM video_media WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id),
+    ]
     for (const scene of value.scenes) {
-      await ctx.env.DB.prepare(
+      statements.push(ctx.env.DB.prepare(
         `INSERT INTO video_scenes (id, project_id, user_id, scene_id, start_seconds, end_seconds, media_id, caption, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(uuid(), ctx.params.id, user.id, scene.sceneId, scene.startSeconds, scene.endSeconds, scene.mediaId || null, scene.caption, now, now).run()
+      ).bind(uuid(), ctx.params.id, user.id, scene.sceneId, scene.startSeconds, scene.endSeconds, scene.mediaId || null, scene.caption, now, now))
     }
     for (const item of value.media) {
-      await ctx.env.DB.prepare(
+      statements.push(ctx.env.DB.prepare(
         `INSERT INTO video_media (id, project_id, user_id, media_id, source, url, name, attribution, license, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(uuid(), ctx.params.id, user.id, item.mediaId, item.source, item.url, item.name, item.attribution, item.license, now).run()
+      ).bind(uuid(), ctx.params.id, user.id, item.mediaId, item.source, item.url, item.name, item.attribution, item.license, now))
     }
+    await ctx.env.DB.batch(statements)
 
     await audit(ctx.env, {
       userId: user.id, action: 'video_project.update', detail: value.title, ip: clientIp(ctx.request),
