@@ -12,6 +12,7 @@ import { registerSiteRoutes, servePublishedSite, serveSitePreview } from './rout
 import { registerSkillRoutes } from './routes/skills.js'
 import { registerSearchRoutes } from './routes/search.js'
 import { registerVideoRoutes } from './routes/video.js'
+import { registerVideoProjectRoutes } from './routes/video-projects.js'
 import { registerImageRoutes } from './routes/images.js'
 
 const router = new Router()
@@ -26,6 +27,7 @@ registerSiteRoutes(router)
 registerSkillRoutes(router)
 registerSearchRoutes(router)
 registerVideoRoutes(router)
+registerVideoProjectRoutes(router)
 registerImageRoutes(router)
 
 function unavailable(message) {

@@ -4203,6 +4203,55 @@ await test('image generation: not configured without OPENAI_API_KEY', async () =
 })
 
 
+
+await test('video project: create, read, update, openreel export, delete', async () => {
+  const user = await register('Video Project User', 'video-project@example.test', { ip: 'ip-vp-user' })
+  const create = await call('POST', '/api/video-projects', {
+    cookie: user.cookie, ip: 'ip-vp-user',
+    body: {
+      title: 'Launch teaser',
+      objective: 'Introduce product',
+      audience: 'Founders',
+      aspectRatio: '9:16',
+      durationSeconds: 30,
+      script: 'Hook. Body. CTA.',
+      media: [{ mediaId: 'm1', source: 'pixabay', url: 'https://example.com/v.mp4', name: 'clip', attribution: 'Pixabay', license: 'Pixabay License' }],
+      scenes: [{ sceneId: 's1', startSeconds: 0, endSeconds: 5, mediaId: 'm1', caption: 'Meet Sable' }],
+      captions: [{ sceneId: 's1', text: 'Meet Sable', startSeconds: 0, endSeconds: 5 }],
+    },
+  })
+  assert.equal(create.status, 201, create.text)
+  const projectId = create.data.project.projectId
+  assert.equal(create.data.project.aspectRatio, '9:16')
+  assert.equal(create.data.project.media.length, 1)
+  assert.equal(create.data.project.scenes.length, 1)
+
+  const read = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}`, { cookie: user.cookie, ip: 'ip-vp-user' })
+  assert.equal(read.status, 200, read.text)
+  assert.equal(read.data.project.title, 'Launch teaser')
+
+  const updated = await call('PATCH', `/api/video-projects/${encodeURIComponent(projectId)}`, {
+    cookie: user.cookie, ip: 'ip-vp-user',
+    body: { title: 'Updated teaser', status: 'ready' },
+  })
+  assert.equal(updated.status, 200, updated.text)
+  assert.equal(updated.data.project.title, 'Updated teaser')
+  assert.equal(updated.data.project.status, 'ready')
+
+  const exported = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}/openreel`, { cookie: user.cookie, ip: 'ip-vp-user' })
+  assert.equal(exported.status, 200, exported.text)
+  assert.equal(exported.data.openreel.version, '1.2.0')
+  assert.equal(exported.data.openreel.project.mediaLibrary.items.length, 1)
+  assert.equal(exported.data.openreel.project.mediaLibrary.items[0].isPlaceholder, true)
+
+  const removed = await call('DELETE', `/api/video-projects/${encodeURIComponent(projectId)}`, { cookie: user.cookie, ip: 'ip-vp-user' })
+  assert.equal(removed.status, 200, removed.text)
+
+  const missing = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}`, { cookie: user.cookie, ip: 'ip-vp-user' })
+  assert.equal(missing.status, 404, missing.text)
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch
