@@ -198,4 +198,74 @@ export function registerVideoProjectRoutes(router) {
     if (!project) throw new ApiError(404, 'That video project does not exist.')
     return json({ openreel: toOpenReelProject(project) })
   })
+
+  router.get('/api/video-projects/:id/versions', async (ctx) => {
+    const user = await requireUser(ctx)
+    const project = await loadProject(ctx.env, ctx.params.id, user.id)
+    if (!project) throw new ApiError(404, 'That video project does not exist.')
+    const { results } = await ctx.env.DB.prepare(
+      'SELECT id, name, kind, bytes, created_at FROM video_project_versions WHERE project_id = ? AND user_id = ? ORDER BY created_at DESC',
+    ).bind(ctx.params.id, user.id).all()
+    return json({
+      versions: results.map((row) => ({
+        versionId: row.id,
+        name: row.name,
+        kind: row.kind,
+        bytes: row.bytes,
+        createdAt: new Date(row.created_at).toISOString(),
+      })),
+    })
+  })
+
+  router.post('/api/video-projects/:id/versions', async (ctx) => {
+    const user = await requireUser(ctx)
+    const project = await loadProject(ctx.env, ctx.params.id, user.id)
+    if (!project) throw new ApiError(404, 'That video project does not exist.')
+    const body = await readJson(ctx.request, 8_000)
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : ''
+    const kind = body.kind === 'auto' ? 'auto' : 'manual'
+
+    await enforceRateLimit(
+      ctx.env, `video-project:version:${user.id}`, 60, 600,
+      'You have created too many versions recently. Try again later.',
+    )
+
+    const data = JSON.stringify(project)
+    const id = uuid()
+    const now = Date.now()
+    await ctx.env.DB.prepare(
+      `INSERT INTO video_project_versions (id, project_id, user_id, name, kind, data, bytes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(id, ctx.params.id, user.id, name, kind, data, data.length, now).run()
+
+    await audit(ctx.env, {
+      userId: user.id, action: 'video_project.version_create', detail: `${project.title}: ${name || kind}`, ip: clientIp(ctx.request),
+    })
+
+    return json({ version: { versionId: id, name, kind, bytes: data.length, createdAt: new Date(now).toISOString() } }, 201)
+  })
+
+  router.get('/api/video-projects/:id/versions/:versionId', async (ctx) => {
+    const user = await requireUser(ctx)
+    const row = await ctx.env.DB.prepare(
+      'SELECT * FROM video_project_versions WHERE id = ? AND project_id = ? AND user_id = ?',
+    ).bind(ctx.params.versionId, ctx.params.id, user.id).first()
+    if (!row) throw new ApiError(404, 'That version does not exist.')
+    return json({ version: { versionId: row.id, name: row.name, kind: row.kind, bytes: row.bytes, createdAt: new Date(row.created_at).toISOString(), project: JSON.parse(row.data) } })
+  })
+
+  router.delete('/api/video-projects/:id/versions/:versionId', async (ctx) => {
+    const user = await requireUser(ctx)
+    const row = await ctx.env.DB.prepare(
+      'SELECT id FROM video_project_versions WHERE id = ? AND project_id = ? AND user_id = ?',
+    ).bind(ctx.params.versionId, ctx.params.id, user.id).first()
+    if (!row) throw new ApiError(404, 'That version does not exist.')
+    await ctx.env.DB.prepare(
+      'DELETE FROM video_project_versions WHERE id = ? AND project_id = ? AND user_id = ?',
+    ).bind(ctx.params.versionId, ctx.params.id, user.id).run()
+    await audit(ctx.env, {
+      userId: user.id, action: 'video_project.version_delete', detail: ctx.params.versionId, ip: clientIp(ctx.request),
+    })
+    return json({ ok: true })
+  })
 }

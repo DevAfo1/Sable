@@ -4252,6 +4252,38 @@ await test('video project: create, read, update, openreel export, delete', async
 })
 
 
+
+await test('video project versions: create, list, read, delete', async () => {
+  const user = await register('VP Version User', 'vp-version@example.test', { ip: 'ip-vp-version' })
+  const create = await call('POST', '/api/video-projects', {
+    cookie: user.cookie, ip: 'ip-vp-version',
+    body: { title: 'Versioned project', aspectRatio: '16:9', durationSeconds: 10 },
+  })
+  assert.equal(create.status, 201, create.text)
+  const projectId = create.data.project.projectId
+
+  const version = await call('POST', `/api/video-projects/${encodeURIComponent(projectId)}/versions`, {
+    cookie: user.cookie, ip: 'ip-vp-version', body: { name: 'First snapshot', kind: 'manual' },
+  })
+  assert.equal(version.status, 201, version.text)
+  const versionId = version.data.version.versionId
+
+  const list = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}/versions`, { cookie: user.cookie, ip: 'ip-vp-version' })
+  assert.equal(list.status, 200, list.text)
+  assert.equal(list.data.versions.length, 1)
+
+  const read = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`, { cookie: user.cookie, ip: 'ip-vp-version' })
+  assert.equal(read.status, 200, read.text)
+  assert.equal(read.data.version.project.title, 'Versioned project')
+
+  const removed = await call('DELETE', `/api/video-projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`, { cookie: user.cookie, ip: 'ip-vp-version' })
+  assert.equal(removed.status, 200, removed.text)
+
+  const missing = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`, { cookie: user.cookie, ip: 'ip-vp-version' })
+  assert.equal(missing.status, 404, missing.text)
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch
