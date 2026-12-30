@@ -38,7 +38,7 @@ Sable is a private, model-agnostic AI workspace that runs on Cloudflare Workers 
 - Deploying a site to another host or turning on GitHub Pages: a site publishes at a public `/sites/<slug>` link on this deployment and can be exported as one commit to a public GitHub repository you own; serving it from there is up to you, and a site's own scripts cannot make network requests or store data in the browser (by design)
 - Writing to GitHub beyond the one-commit site export you confirm yourself: no branches, pull requests, issues, private repositories or other pushes (repository import is read-only)
 - Legacy Office formats (.doc, .xls, .ppt), password-protected Office files, and OCR for scanned or image-only documents (DOCX, XLSX and PPTX text extraction is live; formatting, images, charts and macros are not sent)
-- Image generation (text-to-video is live on a self-hosted ComfyUI server; there is no image generation yet), and document exports beyond Word, Excel, PowerPoint, PDF, Markdown and plain text — no charts, embedded images, embedded fonts or page-exact layout
+- Document exports beyond Word, Excel, PowerPoint, PDF, Markdown and plain text — no charts, embedded images, embedded fonts or page-exact layout. Image generation is available via OpenAI DALL-E 3 when OPENAI_API_KEY is set.
 - Automatic, scheduled or bulk exports, and deploying an exported site for you
 - Background syncing, sending or replying to email, posting messages, or editing, uploading or deleting anything at a provider. The six integrations and their skills are read-only; the assistant can call a skill you switched on for the conversation on its own during a reply, and every call is logged on the reply
 - Team workspaces, sharing links, billing, admin dashboard

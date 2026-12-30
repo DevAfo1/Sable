@@ -18,6 +18,7 @@ import { settingsPage } from './pages/settings.js'
 import { sitesPage, siteBuilderPage } from './pages/sites.js'
 import { deploymentsPage } from './pages/deployments.js'
 import { videoPage } from './pages/video.js'
+import { imagesPage } from './pages/images.js'
 
 const DEFAULT_TITLE = 'Sable — One quiet workspace for thinking and building with AI'
 const DEFAULT_DESCRIPTION = 'Sable is a private, model-agnostic AI workspace. Bring your own provider, keep your conversations and projects in one calm place.'
@@ -168,6 +169,13 @@ const routes = [
     title: 'Video · Sable',
     description: 'Generate short text-to-video clips on a self-hosted ComfyUI server with free, open-source Wan models.',
     render: () => videoPage(),
+  },
+  {
+    pattern: /^\/app\/images\/?$/,
+    private: true,
+    title: 'Images · Sable',
+    description: 'Generate images with OpenAI DALL·E 3.',
+    render: () => imagesPage(),
   },
   {
     pattern: /^\/app\/projects\/?$/,

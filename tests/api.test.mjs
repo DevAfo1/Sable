@@ -4182,6 +4182,27 @@ await test('password reset: unknown address still replies 202 without sending', 
 })
 
 
+
+await test('image generation: calls OpenAI and returns a data URL', async () => {
+  const user = await register('Image User', 'image-user@example.test', { ip: 'ip-image-user' })
+  clearStubs()
+  stubReply('api.openai.com/v1/images/generations', { status: 200, body: { data: [{ b64_json: 'AAAA', revised_prompt: 'a revised prompt' }] } })
+  const res = await call('POST', '/api/images', { cookie: user.cookie, ip: 'ip-image-user', body: { prompt: 'a lantern', size: '1024x1024', quality: 'hd' } })
+  assert.equal(res.status, 200, res.text)
+  assert.match(res.data.image.dataUrl, /^data:image\/png;base64,AAAA$/)
+  assert.equal(res.data.image.prompt, 'a revised prompt')
+  clearStubs()
+})
+
+await test('image generation: not configured without OPENAI_API_KEY', async () => {
+  const user = await register('Image User2', 'image-user2@example.test', { ip: 'ip-image-user2' })
+  const noKeyEnv = { ...env, OPENAI_API_KEY: undefined }
+  const res = await call('POST', '/api/images', { cookie: user.cookie, ip: 'ip-image-user2', withEnv: noKeyEnv, body: { prompt: 'a lantern' } })
+  assert.equal(res.status, 503, res.text)
+  assert.equal(res.data.code, 'not_configured')
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch

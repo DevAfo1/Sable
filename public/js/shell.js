@@ -13,6 +13,7 @@ const NAV_ITEMS = [
   { key: 'sites', label: 'Sites', href: '/app/sites', iconName: 'squares' },
   { key: 'deployments', label: 'Deployments', href: '/app/deployments', iconName: 'upload' },
   { key: 'video', label: 'Video', href: '/app/video', iconName: 'video' },
+  { key: 'images', label: 'Images', href: '/app/images', iconName: 'image' },
   { key: 'projects', label: 'Projects', href: '/app/projects', iconName: 'folder' },
   { key: 'models', label: 'Models', href: '/app/models', iconName: 'cpu' },
   { key: 'integrations', label: 'Integrations', href: '/app/integrations', iconName: 'layers' },

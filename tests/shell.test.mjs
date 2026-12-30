@@ -612,10 +612,10 @@ document.body.appendChild(workspace)
 
 /* ---------------------------------- Tests --------------------------------- */
 
-await test('shell: nav lists Buffy, Chat, Code, Sites, Deployments, Video, Projects, Models, Integrations, Settings; Code is current', async () => {
+await test('shell: nav lists Buffy, Chat, Code, Sites, Deployments, Video, Images, Projects, Models, Integrations, Settings; Code is current', async () => {
   const links = [...document.querySelectorAll('.side-link')]
-  assert.deepEqual(links.map((link) => link.getAttribute('href')), ['/app/buffy', '/app/chat', '/app/code', '/app/sites', '/app/deployments', '/app/video', '/app/projects', '/app/models', '/app/integrations', '/app/settings'])
-  assert.deepEqual(links.map((link) => link.textContent.trim()), ['Buffy', 'Chat', 'Code', 'Sites', 'Deployments', 'Video', 'Projects', 'Models', 'Integrations', 'Settings'])
+  assert.deepEqual(links.map((link) => link.getAttribute('href')), ['/app/buffy', '/app/chat', '/app/code', '/app/sites', '/app/deployments', '/app/video', '/app/images', '/app/projects', '/app/models', '/app/integrations', '/app/settings'])
+  assert.deepEqual(links.map((link) => link.textContent.trim()), ['Buffy', 'Chat', 'Code', 'Sites', 'Deployments', 'Video', 'Images', 'Projects', 'Models', 'Integrations', 'Settings'])
   const code = document.querySelector('.side-link[href="/app/code"]')
   assert.ok(code.classList.contains('active'))
   assert.equal(code.getAttribute('aria-current'), 'page')
@@ -966,7 +966,7 @@ await test('command palette searches conversations, skips archived ones and labe
   assert.ok(palette, 'Cmd/Ctrl+K opens the palette')
   const input = palette.querySelector('input')
   assert.equal(document.activeElement, input, 'search input receives focus')
-  assert.deepEqual([...palette.querySelectorAll('.palette-item .title')].map((el) => el.textContent), ['Buffy', 'Chat', 'Code', 'Sites', 'Deployments', 'Video', 'Projects', 'Models', 'Integrations', 'Settings'])
+  assert.deepEqual([...palette.querySelectorAll('.palette-item .title')].map((el) => el.textContent), ['Buffy', 'Chat', 'Code', 'Sites', 'Deployments', 'Video', 'Images', 'Projects', 'Models', 'Integrations', 'Settings'])
 
   calls.length = 0
   input.value = 'a'
