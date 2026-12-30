@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node tests/prompt.test.mjs && node tests/office.test.mjs && node tests/video-project.test.mjs && node tests/api.test.mjs",
+    "test": "node tests/prompt.test.mjs && node tests/office.test.mjs && node tests/video-project.test.mjs && node tests/openreel-adapter.test.mjs && node tests/api.test.mjs",
     "test:shell": "node tests/shell.test.mjs"
   },
   "devDependencies": {
