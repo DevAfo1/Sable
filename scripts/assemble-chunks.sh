@@ -27,6 +27,20 @@ for dir in .chunks/*/; do
   else
     cat "${parts[@]}" > "$target"
   fi
+  # Optional replace.txt: one literal byte replacement per line as old<TAB>new.
+  if [ -f "${dir}replace.txt" ]; then
+    python3 - "$target" "${dir}replace.txt" <<'PY'
+import sys
+path, spec = sys.argv[1], sys.argv[2]
+data = open(path, 'rb').read()
+for line in open(spec, 'r', encoding='utf-8').read().splitlines():
+    if '\t' not in line:
+        continue
+    old, new = line.split('\t', 1)
+    data = data.replace(old.encode('utf-8'), new.encode('utf-8'))
+open(path, 'wb').write(data)
+PY
+  fi
   echo "assembled $target: $(wc -c < "$target") bytes"
 done
 
