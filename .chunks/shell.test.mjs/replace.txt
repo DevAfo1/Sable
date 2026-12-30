@@ -1,7 +1,0 @@
-  let match = path.match(/^\\/api\\/conversations\\/([^/]+)\\/transcript$/)	  let match = path.match(/^\/api\/conversations\/([^/]+)\/transcript$/)
-  match = path.match(/^\\/api\\/conversations\\/([^/]+)\\/restore$/)	  match = path.match(/^\/api\/conversations\/([^/]+)\/restore$/)
-  match = path.match(/^\\/api\\/conversations\\/([^/]+)$/)	  match = path.match(/^\/api\/conversations\/([^/]+)$/)
-  match = path.match(/^\\/api\\/conversations\\/([^/]+)\\/messages$/)	  match = path.match(/^\/api\/conversations\/([^/]+)\/messages$/)
-  match = path.match(/^\\/api\\/sites\\/([^/]+)\\/(publish|unpublish)$/)	  match = path.match(/^\/api\/sites\/([^/]+)\/(publish|unpublish)$/)
-  match = path.match(/^\\/api\\/sites\\/([^/]+)$/)	  match = path.match(/^\/api\/sites\/([^/]+)$/)
-  site.name = String(body.name).replace(/\\s+/g, ' ').trim()	  site.name = String(body.name).replace(/\s+/g, ' ').trim()
