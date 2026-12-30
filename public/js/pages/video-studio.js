@@ -55,16 +55,7 @@ export function videoStudioPage() {
     createButton.disabled = true
     try {
       const created = await api('/api/video-projects', { method: 'POST', body: draft })
-      const projectId = created.project.projectId
-      const exported = await api(`/api/video-projects/${encodeURIComponent(projectId)}/openreel`)
-      const blob = new Blob([JSON.stringify(exported.openreel, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const link = h('a', { href: url, download: `${draft.title || 'video-project'}.openreel.json` })
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
-      toast('Project created and exported.', 'success')
+      toast('Project created.', 'success')
     } catch (failure) {
       error.textContent = failure?.message || 'Could not create the project.'
       error.hidden = false

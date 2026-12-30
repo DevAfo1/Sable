@@ -2,7 +2,6 @@ import { ApiError, clientIp, json, readJson } from '../lib/http.js'
 import { audit, enforceRateLimit, uuid } from '../lib/db.js'
 import { requireUser } from '../lib/security.js'
 import { validateVideoProject } from '../lib/video-project.js'
-import { toOpenReelProject } from '../lib/openreel-adapter.js'
 import { listAvailable, providerBaseUrl } from '../lib/ai.js'
 
 function mapProject(row, scenes, media) {
@@ -329,7 +328,7 @@ Rules: scenes must fit within durationSeconds, not overlap, and end after start.
       userId: user.id, action: 'video_project.pipeline', detail: value.title, ip: clientIp(ctx.request),
     })
     const project = await loadProject(ctx.env, id, user.id)
-    return json({ project, openreel: toOpenReelProject(project) }, 201)
+    return json({ project }, 201)
   })
 
   router.post('/api/video-projects/storyboard', async (ctx) => {
@@ -479,13 +478,6 @@ Rules: scenes must fit within durationSeconds, not overlap, and end after start.
       userId: user.id, action: 'video_project.delete', detail: project.title, ip: clientIp(ctx.request),
     })
     return json({ ok: true })
-  })
-
-  router.get('/api/video-projects/:id/openreel', async (ctx) => {
-    const user = await requireUser(ctx)
-    const project = await loadProject(ctx.env, ctx.params.id, user.id)
-    if (!project) throw new ApiError(404, 'That video project does not exist.')
-    return json({ openreel: toOpenReelProject(project) })
   })
 
   router.get('/api/video-projects/:id/versions', async (ctx) => {

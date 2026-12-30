@@ -4238,12 +4238,6 @@ await test('video project: create, read, update, openreel export, delete', async
   assert.equal(updated.data.project.title, 'Updated teaser')
   assert.equal(updated.data.project.status, 'ready')
 
-  const exported = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}/openreel`, { cookie: user.cookie, ip: 'ip-vp-user' })
-  assert.equal(exported.status, 200, exported.text)
-  assert.equal(exported.data.openreel.version, '1.2.0')
-  assert.equal(exported.data.openreel.project.mediaLibrary.items.length, 1)
-  assert.equal(exported.data.openreel.project.mediaLibrary.items[0].isPlaceholder, true)
-
   const removed = await call('DELETE', `/api/video-projects/${encodeURIComponent(projectId)}`, { cookie: user.cookie, ip: 'ip-vp-user' })
   assert.equal(removed.status, 200, removed.text)
 

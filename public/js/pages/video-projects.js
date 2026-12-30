@@ -50,7 +50,6 @@ export function videoProjectsPage() {
     const scenesBox = h('div', { class: 'video-scenes' })
     const mediaBox = h('div', { class: 'video-media' })
     const saveButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Save')
-    const exportButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Export OpenReel')
     const deleteButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Delete')
     const versionsButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Versions')
     const versionsBox = h('div', { class: 'video-versions', hidden: true })
@@ -189,22 +188,6 @@ export function videoProjectsPage() {
       }
     })
 
-    exportButton.addEventListener('click', async () => {
-      try {
-        const data = await api(`/api/video-projects/${encodeURIComponent(project.projectId)}/openreel`)
-        const blob = new Blob([JSON.stringify(data.openreel, null, 2)], { type: 'application/json' })
-        const url = URL.createObjectURL(blob)
-        const link = h('a', { href: url, download: `${project.title || 'video-project'}.openreel.json` })
-        document.body.appendChild(link)
-        link.click()
-        link.remove()
-        URL.revokeObjectURL(url)
-        toast('Exported OpenReel JSON.', 'success')
-      } catch (failure) {
-        toast(failure?.message || 'Could not export project.', 'error')
-      }
-    })
-
     return h('div', { class: 'card', style: { marginBottom: '12px', padding: '12px' } },
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' } },
         titleInput,
@@ -218,7 +201,6 @@ export function videoProjectsPage() {
       mediaBox,
       h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
         saveButton,
-        exportButton,
         deleteButton,
         versionsButton,
       ),
