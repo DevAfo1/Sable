@@ -1,0 +1,613 @@
+      if (treeFail-- > 0) throw new ApiError('That repository or path was not found on GitHub. It may be private, renamed or deleted.', 404, { code: 'not_found' })
+      return { owner, repo, fullName: `${owner}/${repo}`, path, entries: TREE_FIXTURE[path]?.entries ?? [] }
+    },
+  })
+  const b = mountRepoBrowser(client)
+  try {
+    b.browser.open()
+    await flush(5)
+    const error = b.$('.wb-repos-error')
+    assert.ok(error, 'an error panel is shown')
+    assert.equal(error.getAttribute('role'), 'alert')
+    assert.match(error.querySelector('.wb-repos-error-msg').textContent, /Connect GitHub on the Integrations page/)
+    const link = error.querySelector('a')
+    assert.ok(link, 'connection problems link to the Integrations page')
+    assert.equal(link.getAttribute('href'), '/app/integrations')
+    assert.equal(link.hasAttribute('data-link'), true, 'the link works with the SPA router')
+    assert.equal(link.textContent, 'Open Integrations')
+    assert.match(error.querySelector('.wb-repos-error-hint').textContent, /only work while your GitHub connection is active/)
+    assert.equal(b.$$('.repo-item').length, 0)
+
+    // Try again succeeds and shows the list.
+    b.$('.wb-repos-retry').click()
+    await flush(5)
+    assert.equal(b.$('.wb-repos-error'), null)
+    assert.equal(b.$$('.repo-item').length, 2)
+
+    // A folder request that fails (not a connection problem): no Integrations link, retry works.
+    b.$$('.repo-item')[0].click()
+    await flush(5)
+    const treeError = b.$('.wb-repos-error')
+    assert.ok(treeError)
+    assert.match(treeError.querySelector('.wb-repos-error-msg').textContent, /was not found on GitHub/)
+    assert.equal(treeError.querySelector('a'), null, 'a missing folder does not suggest reconnecting GitHub')
+    assert.equal(treeError.querySelector('.wb-repos-error-hint'), null)
+    b.$('.wb-repos-retry').click()
+    await flush(5)
+    assert.equal(b.$$('.repo-entry').length, 5, 'retrying the folder succeeds')
+    assert.equal(b.browser.isOpen(), true)
+  } finally {
+    b.close()
+  }
+
+  // Not configured on the deployment: explains that and names what is missing.
+  const unconfigured = fakeRepoClient({
+    listRepos: () => { throw new ApiError('GitHub is not set up on this deployment yet. The operator needs to set GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, TOKEN_ENCRYPTION_KEY.', 503, { code: 'not_configured', missing: ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY'] }) },
+  })
+  const u = mountRepoBrowser(unconfigured)
+  try {
+    u.browser.open()
+    await flush(5)
+    const error = u.$('.wb-repos-error')
+    assert.ok(error)
+    assert.match(error.querySelector('.wb-repos-error-msg').textContent, /needs to set GITHUB_CLIENT_ID/)
+    assert.match(error.querySelector('.wb-repos-error-hint').textContent, /not set up on this deployment yet, so nothing was loaded from GitHub/)
+    assert.equal(error.querySelector('a'), null, 'a deployment problem is not the visitor’s to fix on Integrations')
+    assert.ok(error.querySelector('.wb-repos-retry'), 'retry is offered')
+  } finally {
+    u.close()
+  }
+
+  // The server could not be reached at all.
+  const offline = fakeRepoClient({
+    listRepos: () => { throw new ApiError('Could not reach the server. Check your connection and try again.', 0) },
+  })
+  const o = mountRepoBrowser(offline)
+  try {
+    o.browser.open()
+    await flush(5)
+    assert.match(o.$('.wb-repos-error-msg').textContent, /Could not reach the server/)
+    assert.equal(o.$('.wb-repos-error a'), null)
+  } finally {
+    o.close()
+  }
+
+  // A reply that arrives after the browser was closed is ignored.
+  let resolveList
+  const slow = fakeRepoClient({ listRepos: () => new Promise((resolve) => { resolveList = resolve }) })
+  const s = mountRepoBrowser(slow)
+  try {
+    s.browser.open()
+    assert.ok(s.$('.wb-repos-loading'))
+    s.browser.close()
+    resolveList(REPO_FIXTURE)
+    await flush(5)
+    assert.equal(s.$$('.repo-item').length, 0, 'the late reply is not rendered')
+    assert.equal(s.closes(), 1)
+    assert.equal(s.picks.length, 0)
+  } finally {
+    s.close()
+  }
+})
+
+await test('workbench: "Import from GitHub" opens the browser, and a picked file is diffed first and only applied on Apply', async () => {
+  const client = fakeRepoClient()
+  const { run, runs } = manualRunner()
+  const m = mountWorkbench({ run, repoClient: client })
+  try {
+    const importBtn = m.$('#wb-import-btn')
+    assert.ok(importBtn, 'the toolbar has an Import from GitHub button')
+    assert.equal(importBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal(importBtn.getAttribute('aria-controls'), 'wb-repos')
+    assert.equal(m.$('#wb-repos').hidden, true)
+    assert.equal(m.$('#wb-body').hidden, true)
+    assert.equal(client.calls.length, 0, 'mounting the workbench fetches nothing from GitHub')
+
+    // Opening the browser opens the workbench and starts loading the repository list.
+    importBtn.click()
+    assert.equal(m.$('#wb-body').hidden, false, 'opening the browser opens the workbench panel')
+    assert.equal(m.$('#wb-repos').hidden, false)
+    assert.equal(importBtn.getAttribute('aria-expanded'), 'true')
+    assert.ok(m.$('#wb-repos .wb-repos-loading'), 'a loading state is shown immediately')
+    await flush(5)
+    assert.equal(m.$$('#wb-repos .repo-item').length, 2)
+
+    // Open the repository and pick a file: it opens as a diff, not in the editor.
+    m.$$('#wb-repos .repo-item')[0].click()
+    await flush(5)
+    const fileBtn = m.$('#wb-repos .repo-file[data-path="README.md"]')
+    assert.ok(fileBtn)
+    const before = m.wb.getContent()
+    fileBtn.click()
+    await flush(5)
+
+    assert.equal(m.$('#wb-repos').hidden, true, 'the browser closes once a file is picked')
+    assert.equal(importBtn.getAttribute('aria-expanded'), 'false')
+    assert.deepEqual(client.calls.at(-1), ['getFile', 'gina', 'notes', 'README.md'])
+    assert.equal(m.$('#wb-diff').hidden, false, 'the diff panel opens')
+    assert.equal(m.$('#wb-diff .wb-diff-title').textContent, 'GitHub file vs your scratchpad')
+    assert.equal(m.wb.getContent(), before, 'the scratchpad is not touched before Apply')
+    await flush(30)
+    assert.equal(m.saves.length, 0, 'nothing is saved before Apply')
+    assert.equal(m.$('#wb-diff .wb-diff-stats').textContent, '+2 −0')
+    assert.equal(m.$$('.wb-diff-add').length, 2)
+    assert.match(m.$('#wb-diff .wb-diff-note').textContent, /From gina\/notes · README\.md \(main\)\./)
+    assert.equal(m.$('#wb-diff .wb-diff-note').textContent.includes('only the first 100,000'), false)
+    assert.equal(m.$('#wb-diff-apply').hidden, false)
+    assert.equal(m.$('#wb-diff-apply').textContent, 'Insert into scratchpad', 'an empty scratchpad gets the file inserted')
+
+    // Closing the diff leaves the scratchpad alone.
+    m.$('#wb-diff-close').click()
+    assert.equal(m.$('#wb-diff').hidden, true)
+    assert.equal(m.wb.getContent(), before)
+
+    // Pick the truncated file in the folder: labelled, noted, and applied only on Apply.
+    importBtn.click()
+    await flush(5)
+    m.$$('#wb-repos .repo-item')[0].click()
+    await flush(5)
+    m.$('#wb-repos .repo-dir[data-path="docs"]').click()
+    await flush(5)
+    m.$('#wb-repos .repo-file[data-path="docs/guide.md"]').click()
+    await flush(5)
+    assert.equal(m.$('#wb-diff').hidden, false)
+    assert.equal(m.$('#wb-diff .wb-diff-title').textContent, 'GitHub file vs your scratchpad')
+    assert.match(m.$('#wb-diff .wb-diff-note').textContent, /From gina\/notes · docs\/guide\.md \(main\)\. This file is longer than 100,000 characters; only the first 100,000 were fetched\./)
+    assert.equal(m.wb.getContent(), before, 'still untouched before Apply')
+
+    m.$('#wb-diff-apply').click()
+    assert.equal(m.wb.getContent(), 'x'.repeat(100_000), 'Apply puts the fetched text in the scratchpad')
+    assert.equal(m.$('#wb-diff').hidden, true, 'applying closes the diff')
+    assert.ok(toasts().some((text) => text.includes('guide.md from GitHub inserted into the scratchpad.')))
+    await flush(30)
+    assert.equal(m.saves.at(-1), 'x'.repeat(100_000), 'applying a picked file autosaves the draft')
+
+    // With a non-empty scratchpad the button offers to replace it; identical files show no differences.
+    m.type("import { sum } from './sum.js'\nconsole.log(sum(1, 2))\n")
+    await flush(30)
+    importBtn.click()
+    await flush(5)
+    m.$$('#wb-repos .repo-item')[0].click()
+    await flush(5)
+    m.$('#wb-repos .repo-file[data-path="README.md"]').click()
+    await flush(5)
+    assert.equal(m.$('#wb-diff .wb-diff-stats').textContent, 'No differences')
+    assert.equal(m.$$('.wb-diff-add, .wb-diff-del').length, 0)
+    assert.match(m.$('.wb-diff-lines').textContent, /matches your scratchpad exactly/)
+    assert.equal(m.$('#wb-diff-apply').textContent, 'Replace scratchpad')
+
+    // Toggle, Close button and collapsing the workbench all close the browser and reset aria-expanded.
+    importBtn.click()
+    assert.equal(m.$('#wb-repos').hidden, false)
+    assert.equal(importBtn.getAttribute('aria-expanded'), 'true')
+    await flush(5)
+    importBtn.click()
+    assert.equal(m.$('#wb-repos').hidden, true, 'the toolbar button toggles the browser closed')
+    assert.equal(importBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal(m.$('#wb-body').hidden, false, 'the workbench panel stays open')
+
+    importBtn.click()
+    await flush(5)
+    m.$('#wb-repos-close').click()
+    assert.equal(m.$('#wb-repos').hidden, true, 'the Close button closes only the browser')
+    assert.equal(importBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal(m.$('#wb-body').hidden, false)
+
+    importBtn.click()
+    await flush(5)
+    m.$('#wb-toggle').click()
+    assert.equal(m.$('#wb-body').hidden, true, 'collapsing the workbench hides the browser with it')
+    assert.equal(m.$('#wb-repos').hidden, true)
+    assert.equal(importBtn.getAttribute('aria-expanded'), 'false')
+
+    // Importing and then running still works: Apply, then Run uses the imported code.
+    m.wb.openDiffForSuggestion('console.log(1 + 1)\n')
+    m.$('#wb-diff-apply').click()
+    await flush(30)
+    m.$('#wb-run').click()
+    assert.equal(runs.length, 1, 'Run still uses the scratchpad after importing')
+    assert.equal(runs[0].source, 'console.log(1 + 1)\n')
+  } finally {
+    m.wb.destroy()
+    m.close()
+  }
+})
+
+/* ------------------------------ Sites builder ------------------------------ */
+
+const { createSiteBuilder, siteHasUnpublishedChanges } = await import('../public/js/site-builder.js')
+const { sitesPage, siteBuilderPage } = await import('../public/js/pages/sites.js')
+
+function typeInto(el, value) {
+  el.value = value
+  el.dispatchEvent(new window.Event('input', { bubbles: true }))
+}
+
+function makeSite(overrides = {}) {
+  return {
+    id: 'site-00000001', name: 'Fieldnotes', html: '<h1>Hi</h1>', css: 'h1 { color: red; }', js: 'let n = 1',
+    template: 'blank', status: 'draft', slug: null, url: null, publishedName: null, publishedAt: null,
+    hasUnpublishedChanges: false, createdAt: 1, updatedAt: 2, ...overrides,
+  }
+}
+
+/** A builder backed by an in-memory stand-in for the Sites API, mirroring its publish rules. */
+function mountBuilder({
+  site = makeSite(), autoSaveMs = 0, failSave = false, failPublish = false, failUnpublish = false, askUnpublish = null,
+} = {}) {
+  const log = { save: [], publish: 0, unpublish: 0 }
+  let slugSeq = 0
+  let stored = {
+    ...site,
+    slug: site.slug || null,
+    url: site.url || null,
+    publishedAt: site.publishedAt || null,
+    // The published snapshot is separate from the draft: saving never touches it.
+    snapshot: site.status === 'published'
+      ? { name: site.publishedName ?? site.name, html: site.html, css: site.css, js: site.js }
+      : null,
+  }
+  const unchangedSincePublish = () => {
+    const snap = stored.snapshot
+    return !!snap && snap.name === stored.name && snap.html === stored.html && snap.css === stored.css && snap.js === stored.js
+  }
+  const view = () => ({
+    id: stored.id, name: stored.name, html: stored.html, css: stored.css, js: stored.js, template: stored.template,
+    status: stored.snapshot ? 'published' : 'draft', slug: stored.snapshot ? stored.slug : null,
+    url: stored.snapshot ? stored.url : null, publishedName: stored.snapshot?.name ?? null,
+    publishedAt: stored.snapshot ? stored.publishedAt : null,
+    hasUnpublishedChanges: stored.snapshot ? !unchangedSincePublish() : false,
+    createdAt: 1, updatedAt: 2,
+  })
+  const builder = createSiteBuilder({
+    site: view(),
+    autoSaveMs,
+    askUnpublish,
+    onSave: async (payload) => {
+      log.save.push({ ...payload })
+      if (failSave) throw new Error('The site could not be saved right now.')
+      stored = { ...stored, name: payload.name.replace(/\s+/g, ' ').trim(), html: payload.html, css: payload.css, js: payload.js }
+      return view()
+    },
+    onPublish: async () => {
+      log.publish += 1
+      if (failPublish) throw new Error('The site could not be published right now.')
+      if (!stored.slug) {
+        slugSeq += 1
+        stored.slug = `slug${String(slugSeq).padStart(8, '0')}`
+      }
+      stored.url = `/sites/${stored.slug}`
+      stored.publishedAt = 500
+      stored.snapshot = { name: stored.name, html: stored.html, css: stored.css, js: stored.js }
+      return view()
+    },
+    onUnpublish: async () => {
+      log.unpublish += 1
+      if (failUnpublish) throw new Error('The site could not be unpublished right now.')
+      stored.slug = null
+      stored.url = null
+      stored.publishedAt = null
+      stored.snapshot = null
+      return view()
+    },
+  })
+  document.body.appendChild(builder.el)
+  return { builder, log }
+}
+
+await test('site builder: file tabs, dirty state, Save and Preview', async () => {
+  const { builder, log } = mountBuilder({ site: makeSite({ name: 'Fieldnotes', html: '<h1>Hi</h1>', css: 'h1 { color: red; }', js: 'let n = 1' }) })
+  try {
+    const { editor, tabs, status, previewState, frame, name } = builder.elements
+    const $ = (selector) => builder.el.querySelector(selector)
+    assert.equal(editor.value, '<h1>Hi</h1>')
+    assert.equal(tabs[0].getAttribute('aria-selected'), 'true')
+    assert.equal(tabs[1].getAttribute('tabindex'), '-1')
+    assert.equal($('#sb-editor-label').textContent, 'index.html code')
+    assert.equal(frame.getAttribute('src'), '/preview/sites/site-00000001?v=0')
+    const sandbox = frame.getAttribute('sandbox')
+    assert.ok(sandbox.includes('allow-scripts') && sandbox.includes('allow-forms'), 'the preview may run its own scripts and forms')
+    assert.equal(sandbox.includes('allow-same-origin'), false, 'the preview never shares Sable’s origin')
+
+    // Switching tabs shows that file, with its label, hint and character count.
+    tabs[1].click()
+    assert.equal(editor.value, 'h1 { color: red; }')
+    assert.equal(tabs[1].getAttribute('aria-selected'), 'true')
+    assert.equal(tabs[0].getAttribute('aria-selected'), 'false')
+    assert.equal(tabs[1].getAttribute('tabindex'), '0')
+    assert.equal(editor.getAttribute('aria-labelledby'), 'sb-tab-css')
+    assert.equal($('#sb-editor-label').textContent, 'styles.css code')
+    assert.match($('#sb-hint').textContent, /^CSS · /)
+
+    // Arrow keys move between tabs and wrap; Home and End jump to the ends.
+    key(tabs[1], 'ArrowRight')
+    assert.equal(tabs[2].getAttribute('aria-selected'), 'true')
+    assert.equal(document.activeElement, tabs[2], 'focus follows the selected tab')
+    key(tabs[2], 'ArrowRight')
+    assert.equal(tabs[0].getAttribute('aria-selected'), 'true')
+    key(tabs[0], 'ArrowLeft')
+    assert.equal(tabs[2].getAttribute('aria-selected'), 'true')
+    key(tabs[2], 'Home')
+    assert.equal(tabs[0].getAttribute('aria-selected'), 'true')
+    key(tabs[0], 'End')
+    assert.equal(tabs[2].getAttribute('aria-selected'), 'true')
+    assert.equal(editor.value, 'let n = 1')
+    assert.match($('#sb-hint').textContent, /^JavaScript · /)
+    assert.equal($('#sb-hint').textContent.includes('No network'), true, 'the JavaScript hint says what the sandbox blocks')
+
+    // Editing marks the draft unsaved and says the preview is behind.
+    typeInto(editor, 'let n = 2')
+    assert.equal(status.textContent, 'Unsaved changes')
+    assert.equal(status.dataset.state, 'pending')
+    assert.equal(builder.isDirty(), true)
+    assert.equal($('#sb-count').textContent, '9 / 60,000 characters')
+    assert.match(previewState.textContent, /last saved version/)
+    assert.equal(previewState.dataset.state, 'pending')
+
+    // Save sends all three files and clears the dirty state.
+    await builder.save()
+    assert.equal(log.save.length, 1)
+    assert.deepEqual(log.save[0], { name: 'Fieldnotes', html: '<h1>Hi</h1>', css: 'h1 { color: red; }', js: 'let n = 2' })
+    assert.equal(status.textContent, 'Saved')
+    assert.equal(status.dataset.state, 'saved')
+    assert.equal(builder.isDirty(), false)
+    assert.equal(previewState.textContent, 'Preview is up to date.')
+    assert.equal(frame.getAttribute('src'), '/preview/sites/site-00000001?v=0', 'saving alone does not reload the preview')
+
+    // Preview saves the pending name edit first (adopting the trimmed name), then reloads the iframe.
+    typeInto(name, '  New   name  ')
+    await builder.preview()
+    assert.equal(log.save.length, 2)
+    assert.equal(log.save[1].name, '  New   name  ')
+    assert.equal(name.value, 'New name', 'the server-trimmed name replaces what was typed')
+    assert.equal(builder.isDirty(), false)
+    assert.equal(frame.getAttribute('src'), '/preview/sites/site-00000001?v=1')
+
+    // Saving with nothing changed sends nothing.
+    await builder.save()
+    assert.equal(log.save.length, 2)
+  } finally {
+    builder.destroy()
+    builder.el.remove()
+  }
+})
+
+await test('site builder: autosave debounces edits, a failed save keeps the draft and shows the error, destroy cancels timers', async () => {
+  const auto = mountBuilder({ site: makeSite(), autoSaveMs: 25 })
+  try {
+    typeInto(auto.builder.elements.editor, '<p>one</p>')
+    await flush(5)
+    assert.equal(auto.log.save.length, 0, 'nothing is sent before the debounce')
+    typeInto(auto.builder.elements.editor, '<p>two</p>')
+    await flush(45)
+    assert.equal(auto.log.save.length, 1, 'two quick edits made one save')
+    assert.equal(auto.log.save[0].html, '<p>two</p>')
+    assert.equal(auto.builder.elements.status.textContent, 'Saved')
+  } finally {
+    auto.builder.destroy()
+    auto.builder.el.remove()
+  }
+
+  const failing = mountBuilder({ site: makeSite(), autoSaveMs: 15, failSave: true })
+  try {
+    typeInto(failing.builder.elements.editor, '<p>lost?</p>')
+    await flush(40)
+    assert.equal(failing.log.save.length, 1)
+    assert.equal(failing.builder.elements.status.textContent, 'Not saved — try again')
+    assert.equal(failing.builder.elements.status.dataset.state, 'error')
+    assert.equal(failing.builder.elements.error.hidden, false)
+    assert.match(failing.builder.elements.error.textContent, /could not be saved right now/)
+    assert.equal(failing.builder.isDirty(), true, 'the edit stays in the draft')
+    assert.equal(failing.builder.getDraft().html, '<p>lost?</p>')
+    await flush(40)
+    assert.equal(failing.log.save.length, 1, 'a failed autosave does not loop')
+  } finally {
+    failing.builder.destroy()
+    failing.builder.el.remove()
+  }
+
+  const doomed = mountBuilder({ site: makeSite(), autoSaveMs: 20 })
+  try {
+    typeInto(doomed.builder.elements.editor, '<p>never sent</p>')
+    doomed.builder.destroy()
+    await flush(45)
+    assert.equal(doomed.log.save.length, 0, 'destroy cancels a pending autosave')
+  } finally {
+    doomed.builder.el.remove()
+  }
+})
+
+await test('site builder: publishing saves first, shows the live link, flags later edits and asks before unpublishing', async () => {
+  let asked = 0
+  let answer = false
+  const { builder, log } = mountBuilder({
+    site: makeSite({ name: 'Fieldnotes' }),
+    askUnpublish: async () => { asked += 1; return answer },
+  })
+  try {
+    const { publish, unpublish, live, status, frame, error } = builder.elements
+    const badge = () => live.querySelector('.sb-live-badge')
+    assert.equal(badge().textContent, 'Draft')
+    assert.match(live.textContent, /Not published yet/)
+    assert.equal(unpublish.hidden, true)
+    assert.equal(publish.textContent.trim(), 'Publish')
+
+    // Publish sends nothing extra when the draft is saved, and shows the live address.
+    await builder.publish()
+    assert.equal(log.save.length, 0)
+    assert.equal(log.publish, 1)
+    assert.equal(status.textContent, 'Published')
+    assert.equal(badge().textContent, 'Live')
+    const link = live.querySelector('#sb-live-link')
+    assert.equal(link.getAttribute('href'), '/sites/slug00000001')
+    assert.equal(link.getAttribute('target'), '_blank')
+    assert.ok(link.textContent.trim().startsWith('/sites/slug00000001'))
+    assert.equal(unpublish.hidden, false)
+    assert.equal(publish.textContent.trim(), 'Publish')
+    assert.equal(frame.getAttribute('src'), '/preview/sites/site-00000001?v=1')
+    assert.equal(error.hidden, true)
+    assert.equal(/\bnull\b/.test(live.textContent), false, 'the live row never shows stray null text')
+    assert.equal(siteHasUnpublishedChanges({ status: 'published', hasUnpublishedChanges: true }), true)
+    assert.equal(siteHasUnpublishedChanges({ status: 'draft', hasUnpublishedChanges: true }), false)
+
+    // Pending edits are saved first when Publish is pressed.
+    typeInto(builder.elements.editor, '<h1>Published</h1>')
+    publish.click()
+    await flush(10)
+    assert.equal(log.save.length, 1, 'Publish saves pending edits first')
+    assert.equal(log.save[0].html, '<h1>Published</h1>')
+    assert.equal(log.publish, 2)
+    assert.ok(live.querySelector('#sb-live-link').getAttribute('href') === '/sites/slug00000001', 'publishing again keeps the same address')
+
+    // Editing a published site changes only the draft; the UI says the live page is behind.
+    typeInto(builder.elements.editor, '<h1>Published</h1><p>more</p>')
+    await builder.save()
+    assert.equal(publish.textContent.trim(), 'Publish changes')
+    assert.match(live.textContent, /not live until you press Publish changes/)
+    assert.equal(badge().textContent, 'Live')
+
+    // Unpublishing asks first; cancelling changes nothing.
+    unpublish.click()
+    await flush(5)
+    assert.equal(asked, 1)
+    assert.equal(log.unpublish, 0)
+    assert.equal(badge().textContent, 'Live')
+
+    answer = true
+    unpublish.click()
+    await flush(10)
+    assert.equal(asked, 2)
+    assert.equal(log.unpublish, 1)
+    assert.equal(status.textContent, 'Unpublished')
+    assert.equal(badge().textContent, 'Draft')
+    assert.equal(unpublish.hidden, true)
+    assert.equal(publish.textContent.trim(), 'Publish')
+    assert.equal(live.querySelector('#sb-live-link'), null)
+    assert.equal(frame.getAttribute('src'), '/preview/sites/site-00000001?v=3', 'unpublishing also refreshes the preview')
+
+    // Publishing after unpublishing mints a new address.
+    await builder.publish()
+    assert.equal(log.publish, 3)
+    assert.equal(live.querySelector('#sb-live-link').getAttribute('href'), '/sites/slug00000002')
+  } finally {
+    builder.destroy()
+    builder.el.remove()
+  }
+
+  // A publish that fails keeps the draft, re-enables the button and says what happened.
+  const failing = mountBuilder({ site: makeSite(), failPublish: true })
+  try {
+    await failing.builder.publish()
+    assert.equal(failing.builder.elements.status.textContent, 'Publish failed')
+    assert.equal(failing.builder.elements.status.dataset.state, 'error')
+    assert.equal(failing.builder.elements.error.hidden, false)
+    assert.match(failing.builder.elements.error.textContent, /could not be published right now/)
+    assert.equal(failing.builder.elements.publish.disabled, false)
+    assert.equal(failing.builder.elements.live.querySelector('.sb-live-badge').textContent, 'Draft')
+  } finally {
+    failing.builder.destroy()
+    failing.builder.el.remove()
+  }
+})
+
+await test('sites page: empty state, template dialog, site cards with badges, and delete with confirmation', async () => {
+  siteState.sites = []
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const overlays = () => [...document.querySelectorAll('.modal-overlay')]
+  try {
+    host.appendChild(await sitesPage())
+    assert.ok(host.querySelector('#sites-empty'), 'the empty state is shown')
+    assert.equal(host.querySelector('#sites-list').hidden, true)
+    assert.match(host.querySelector('#sites-empty').textContent, /No sites yet/)
+
+    // New site opens the template dialog with all four original templates.
+    host.querySelector('#sites-new').click()
+    await flush(5)
+    const dialog = overlays().at(-1)
+    assert.ok(dialog, 'the New site dialog opens')
+    assert.deepEqual([...dialog.querySelectorAll('input[name="site-template"]')].map((radio) => radio.value), ['blank', 'landing', 'todo', 'tip'])
+    assert.equal(dialog.querySelector('input[name="site-template"]:checked').value, 'blank')
+    assert.match(dialog.textContent, /Nothing is generated by a model or sent anywhere/, 'the dialog is honest about templates')
+
+    // Pick the to-do template, give it a name and create it.
+    dialog.querySelector('input[name="site-template"][value="todo"]').click()
+    const nameField = dialog.querySelector('#site-name')
+    typeInto(nameField, '  Grocery   list  ')
+    calls.length = 0
+    modalButton('Create site').click()
+    await flush(15)
+    const created = calls.find((entry) => entry.method === 'POST' && entry.path === '/api/sites')
+    assert.ok(created, 'POST /api/sites was sent')
+    assert.deepEqual(created.body, { template: 'todo', name: 'Grocery list' })
+    assert.equal(siteState.sites.length, 1)
+    assert.equal(siteState.sites[0].name, 'Grocery list')
+    assert.equal(siteState.sites[0].template, 'todo')
+    assert.equal(overlays().length, 0, 'the dialog closes after creating')
+    assert.ok(toasts().some((text) => text.includes('Created “Grocery list” from the To-do list template.')))
+    assert.equal(location.pathname, '/app/sites/site-00000001', 'the page navigates to the new site')
+
+    // A fresh list shows the Draft card with honest labels and only listed actions.
+    host.replaceChildren(await sitesPage())
+    const card = host.querySelector('.site-card')
+    assert.ok(card)
+    assert.equal(card.querySelector('.site-card-name').textContent.trim(), 'Grocery list')
+    assert.equal(card.querySelector('.site-badges').textContent.trim(), 'Draft')
+    assert.match(card.querySelector('.site-card-meta').textContent, /^To-do list · /)
+    assert.match(card.querySelector('.site-card-live').textContent, /Not published yet/)
+    assert.equal(card.querySelector('.site-card-live a'), null, 'a draft has no live link')
+    assert.deepEqual([...card.querySelectorAll('.site-card-actions a, .site-card-actions button')].map((el) => el.textContent.trim()), ['Open builder', 'Delete'])
+    assert.equal(card.querySelector('.site-card-name a').getAttribute('href'), '/app/sites/site-00000001')
+    assert.equal(card.querySelector('.site-card-actions a').getAttribute('href'), '/app/sites/site-00000001')
+
+    // Publish it through the API stub and refresh: Published badge + live link + Open live site.
+    const pub = await fetch('/api/sites/site-00000001/publish', { method: 'POST' })
+    assert.equal(pub.status, 200)
+    host.replaceChildren(await sitesPage())
+    const liveCard = host.querySelector('.site-card')
+    assert.equal(liveCard.querySelector('.site-badges').textContent.trim(), 'Published')
+    const liveLink = liveCard.querySelector('.site-card-live a')
+    assert.equal(liveLink.getAttribute('href'), '/sites/slug00000001')
+    assert.equal(liveLink.getAttribute('target'), '_blank')
+    assert.deepEqual([...liveCard.querySelectorAll('.site-card-actions a, .site-card-actions button')].map((el) => el.textContent.trim()), ['Open builder', 'Open live site', 'Delete'])
+
+    // Saving an edit while published adds the Unpublished changes badge.
+    await fetch('/api/sites/site-00000001', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Grocery list', html: '<p>changed</p>', css: '', js: '' }) })
+    host.replaceChildren(await sitesPage())
+    assert.deepEqual([...host.querySelectorAll('.site-badges .badge')].map((el) => el.textContent.trim()), ['Published', 'Unpublished changes'])
+
+    // Delete asks first; cancelling keeps the site.
+    host.querySelector('.site-delete').click()
+    await flush(5)
+    let confirm = overlays().at(-1)
+    assert.ok(confirm, 'delete opens a confirmation dialog')
+    assert.match(confirm.textContent, /public link will stop working immediately/)
+    modalButton('Cancel').click()
+    await flush(5)
+    assert.equal(siteState.sites.length, 1, 'cancelling deletes nothing')
+    assert.equal(host.querySelectorAll('.site-card').length, 1)
+
+    // Confirming deletes it and the list shows the empty state again.
+    host.querySelector('.site-delete').click()
+    await flush(5)
+    confirm = overlays().at(-1)
+    calls.length = 0
+    modalButton('Delete site').click()
+    await flush(15)
+    assert.ok(calls.some((entry) => entry.method === 'DELETE' && entry.path === '/api/sites/site-00000001'))
+    assert.equal(siteState.sites.length, 0)
+    assert.equal(host.querySelectorAll('.site-card').length, 0)
+    assert.equal(host.querySelector('#sites-empty').hidden, false)
+  } finally {
+    for (const overlay of overlays()) overlay.remove()
+    host.remove()
+    siteState.sites = []
+  }
+})
+
+await test('site builder page: loads a site, saves and publishes through the API, and reports missing sites honestly', async () => {
+  siteState.sites = []
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  try {
+    // Created through the stub so the page has a real site to open.
