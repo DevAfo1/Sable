@@ -85,12 +85,11 @@ export function registerVideoProjectRoutes(router) {
     const statements = [
       ctx.env.DB.prepare(
         `INSERT INTO video_projects
-         (id, user_id, title, objective, audience, aspect_ratio, width, height, frame_rate, duration_seconds, script, storyboard, brand, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, title, objective, audience, aspect_ratio, width, height, frame_rate, duration_seconds, script, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         id, user.id, value.title, value.objective, value.audience, value.aspectRatio,
         value.width, value.height, value.frameRate, value.durationSeconds, value.script,
-        null, null,
         value.status, now, now,
       ),
     ]
@@ -144,12 +143,12 @@ export function registerVideoProjectRoutes(router) {
     const statements = [
       ctx.env.DB.prepare(
         `UPDATE video_projects
-         SET title = ?, objective = ?, audience = ?, aspect_ratio = ?, width = ?, height = ?, frame_rate = ?, duration_seconds = ?, script = ?, storyboard = ?, brand = ?, status = ?, updated_at = ?
+         SET title = ?, objective = ?, audience = ?, aspect_ratio = ?, width = ?, height = ?, frame_rate = ?, duration_seconds = ?, script = ?, status = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`,
       ).bind(
         value.title, value.objective, value.audience, value.aspectRatio, value.width, value.height,
-        value.frameRate, value.durationSeconds, value.script, null,
-        null, value.status, now, ctx.params.id, user.id,
+        value.frameRate, value.durationSeconds, value.script,
+        value.status, now, ctx.params.id, user.id,
       ),
       ctx.env.DB.prepare('DELETE FROM video_scenes WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id),
       ctx.env.DB.prepare('DELETE FROM video_media WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id),
@@ -220,7 +219,7 @@ export function registerVideoProjectRoutes(router) {
     if (!project) throw new ApiError(404, 'That video project does not exist.')
     const body = await readJson(ctx.request, 8_000)
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : ''
-    const kind = body.kind === 'auto' ? 'auto' : 'manual'
+    const kind = 'manual'
 
     await enforceRateLimit(
       ctx.env, `video-project:version:${user.id}`, 60, 600,

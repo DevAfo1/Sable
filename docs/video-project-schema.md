@@ -68,7 +68,7 @@
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
 | `mediaId` | string | yes | Media id. |
-| `source` | enum | yes | `pixabay`, `upload`, or `comfyui`. |
+| `source` | enum | yes | `pixabay` or `upload`. |
 | `url` | string | yes | `http:` or `https:` URL. |
 | `name` | string | yes | Display name. |
 | `attribution` | string | no | Source credit. |
