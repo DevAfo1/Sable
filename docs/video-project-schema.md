@@ -109,3 +109,9 @@
 - `video_media` stores one row per media item.
 - `script`, `objective`, and `audience` are stored as text.
 - `narration`, `captions`, `audio`, and `transitions` can be stored in a future JSON column or separate tables.
+## Pixabay setup
+
+Set the Worker secret `PIXABAY_API_KEY` to a Pixabay API key.
+
+The `/api/media/pixabay` route returns video hits with `attribution` and `license`
+fields. Each selected item stores those fields with the media row.

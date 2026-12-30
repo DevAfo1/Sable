@@ -4374,6 +4374,34 @@ await test('video project generate: not configured without OPENAI_API_KEY', asyn
 })
 
 
+await test('pixabay search: returns items with attribution and license', async () => {
+  const user = await register('Pixabay Mock User', 'pixabay-mock@example.test', { ip: 'ip-pixabay-mock' })
+  stubReply('pixabay.com/api/videos/', {
+    body: {
+      hits: [{
+        id: 42,
+        tags: 'ocean,water',
+        user: 'Pixabay User',
+        duration: 10,
+        videos: { medium: { url: 'https://example.com/v.mp4', thumbnail: 'https://example.com/t.jpg', width: 640, height: 360 } },
+      }],
+    },
+  })
+  const res = await call('GET', '/api/media/pixabay?q=ocean', {
+    cookie: user.cookie,
+    ip: 'ip-pixabay-mock',
+    withEnv: { ...env, PIXABAY_API_KEY: 'test-key' },
+  })
+  clearStubs()
+  assert.equal(res.status, 200, res.text)
+  assert.equal(res.data.items.length, 1)
+  assert.equal(res.data.items[0].mediaId, 'pixabay_42')
+  assert.equal(res.data.items[0].attribution, 'Pixabay User')
+  assert.equal(res.data.items[0].license, 'Pixabay License')
+  assert.equal(res.data.items[0].url, 'https://example.com/v.mp4')
+})
+
+
 await test('pixabay search: not configured without PIXABAY_API_KEY', async () => {
   const user = await register('Pixabay User', 'pixabay-user@example.test', { ip: 'ip-pixabay-user' })
   const noKeyEnv = { ...env, PIXABAY_API_KEY: undefined }
