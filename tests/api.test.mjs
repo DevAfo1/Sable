@@ -4284,6 +4284,32 @@ await test('video project versions: create, list, read, delete', async () => {
 })
 
 
+await test('video project: rejects invalid input', async () => {
+  const user = await register('VP Invalid User', 'vp-invalid@example.test', { ip: 'ip-vp-invalid' })
+  const base = {
+    title: 'Invalid project',
+    aspectRatio: '9:16',
+    durationSeconds: 30,
+    width: 1080,
+    height: 1920,
+    media: [{ mediaId: 'm1', source: 'pixabay', url: 'https://example.com/v.mp4', name: 'clip', attribution: 'Pixabay', license: 'Pixabay License' }],
+    scenes: [{ sceneId: 's1', startSeconds: 0, endSeconds: 5, mediaId: 'm1' }],
+  }
+  const cases = [
+    { body: { ...base, aspectRatio: '4:3' }, label: 'bad aspect ratio' },
+    { body: { ...base, width: 10, height: 1920 }, label: 'bad width' },
+    { body: { ...base, durationSeconds: 0 }, label: 'bad duration' },
+    { body: { ...base, media: [{ ...base.media[0], url: 'not-a-url' }] }, label: 'bad media url' },
+    { body: { ...base, scenes: [{ sceneId: 's1', startSeconds: 5, endSeconds: 5 }] }, label: 'bad scene range' },
+  ]
+  for (const item of cases) {
+    const res = await call('POST', '/api/video-projects', { cookie: user.cookie, ip: 'ip-vp-invalid', body: item.body })
+    assert.equal(res.status, 400, `${item.label}: ${res.text}`)
+    assert.equal(res.data.code, 'invalid_project', item.label)
+  }
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch

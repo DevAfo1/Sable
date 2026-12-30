@@ -35,10 +35,6 @@ function mapProject(row, scenes, media) {
       attribution: item.attribution || '',
       license: item.license || '',
     })),
-    narration: null,
-    captions: [],
-    audio: null,
-    transitions: [],
   }
 }
 
