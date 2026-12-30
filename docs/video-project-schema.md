@@ -31,79 +31,106 @@
 
 ## Canonical schema (sable-video/1.0)
 
-```json
-{
-  "schemaVersion": "sable-video/1.0",
-  "projectId": "string",
-  "ownerId": "string",
-  "title": "string",
-  "objective": "string",
-  "audience": "string",
-  "aspectRatio": "9:16 | 1:1 | 16:9",
-  "resolution": { "width": 1080, "height": 1920 },
-  "frameRate": 30,
-  "durationSeconds": 30,
-  "script": "string",
-  "storyboard": [
-    {
-      "sceneId": "string",
-      "durationSeconds": 5,
-      "visual": "string",
-      "camera": "string",
-      "transition": "cut | fade | dip | wipe"
-    }
-  ],
-  "scenes": [
-    {
-      "sceneId": "string",
-      "startSeconds": 0,
-      "endSeconds": 5,
-      "mediaId": "string",
-      "caption": "string"
-    }
-  ],
-  "media": [
-    {
-      "mediaId": "string",
-      "source": "pixabay | upload | comfyui",
-      "url": "string",
-      "name": "string",
-      "attribution": "string",
-      "license": "string"
-    }
-  ],
-  "narration": {
-    "provider": "piper | browser",
-    "voice": "string",
-    "segments": [
-      { "sceneId": "string", "text": "string" }
-    ]
-  },
-  "captions": [
-    { "sceneId": "string", "text": "string", "startSeconds": 0, "endSeconds": 5 }
-  ],
-  "audio": {
-    "musicId": "string | null",
-    "volume": 0.2
-  },
-  "transitions": [
-    { "from": "string", "to": "string", "type": "string", "durationSeconds": 0.5 }
-  ],
-  "brand": {
-    "primaryColor": "string",
-    "font": "string",
-    "logoUrl": "string | null"
-  },
-  "status": "draft | ready | exported",
-  "createdAt": "ISO-8601",
-  "updatedAt": "ISO-8601"
-}
-```
+### Top-level fields
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `schemaVersion` | string | yes | Must be `sable-video/1.0`. |
+| `projectId` | string | yes | Stable project id. |
+| `ownerId` | string | yes | Owner user id. |
+| `title` | string | yes | 1-120 characters. |
+| `objective` | string | no | Max 500 characters. |
+| `audience` | string | no | Max 200 characters. |
+| `aspectRatio` | enum | yes | `9:16`, `1:1`, or `16:9`. |
+| `width` | integer | yes | 16-7680. |
+| `height` | integer | yes | 16-7680. |
+| `frameRate` | integer | yes | 1-120. |
+| `durationSeconds` | integer | yes | 1-3600. |
+| `script` | string | no | Max 50,000 characters. |
+| `storyboard` | array | no | Array of storyboard items. |
+| `scenes` | array | no | Array of scene items. |
+| `media` | array | no | Array of media items. |
+| `narration` | object or null | no | Provider and segments. |
+| `captions` | array | no | Array of caption items. |
+| `audio` | object or null | no | Music and volume. |
+| `transitions` | array | no | Array of transition items. |
+| `brand` | object or null | no | Brand settings. |
+| `status` | enum | yes | `draft`, `ready`, or `exported`. |
+| `createdAt` | ISO-8601 string | yes | Creation time. |
+| `updatedAt` | ISO-8601 string | yes | Last update time. |
+
+### Storyboard item
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `sceneId` | string | yes | Scene id. |
+| `durationSeconds` | number | yes | Greater than 0. |
+| `visual` | string | yes | Visual description. |
+| `camera` | string | no | Camera note. |
+| `transition` | enum | no | `cut`, `fade`, `dip`, or `wipe`. |
+
+### Scene item
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `sceneId` | string | yes | Scene id. |
+| `startSeconds` | number | yes | 0 or greater. |
+| `endSeconds` | number | yes | Greater than `startSeconds`. |
+| `mediaId` | string | no | Media id or empty. |
+| `caption` | string | no | Max 200 characters. |
+
+### Media item
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `mediaId` | string | yes | Media id. |
+| `source` | enum | yes | `pixabay`, `upload`, or `comfyui`. |
+| `url` | string | yes | `http:` or `https:` URL. |
+| `name` | string | yes | Display name. |
+| `attribution` | string | no | Source credit. |
+| `license` | string | no | License name. |
+
+### Caption item
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `sceneId` | string | no | Related scene. |
+| `text` | string | yes | Caption text. |
+| `startSeconds` | number | yes | 0 or greater. |
+| `endSeconds` | number | yes | Greater than `startSeconds`. |
+
+### Transition item
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `from` | string | yes | Source scene id. |
+| `to` | string | yes | Target scene id. |
+| `type` | string | yes | Transition type. |
+| `durationSeconds` | number | yes | Greater than 0. |
 
 ## Rules
 - Every project has one owner.
 - Media bytes are never stored in D1.
-- Attribution and license are required for Pixabay media.
+- Attribution and license are required for Pixabay media before export.
 - Scenes reference media by `mediaId`.
 - Timeline state can be stored separately for editor recovery.
-- Schema changes must be versioned and migrated.
+- `status` changes only through validated updates.
+
+## Migration rules
+- `schemaVersion` must be checked on read.
+- Unknown fields must be ignored, not rejected.
+- Missing optional fields must be filled with defaults.
+- Required fields must be validated before write.
+- Schema versions must be migrated in order.
+- Older projects must remain readable.
+- D1 tables must use `CREATE TABLE IF NOT EXISTS`.
+- Column additions must use idempotent `ALTER TABLE` migrations.
+- Never delete or overwrite user projects during migration.
+- Migration failures must leave the previous data intact.
+
+## Storage mapping
+- `video_projects` stores top-level scalar fields and JSON for `storyboard` and `brand`.
+- `video_scenes` stores one row per scene.
+- `video_media` stores one row per media item.
+- `script`, `objective`, and `audience` are stored as text.
+- `narration`, `captions`, `audio`, and `transitions` can be stored in a future JSON column or separate tables.
