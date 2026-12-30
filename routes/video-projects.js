@@ -3,6 +3,7 @@ import { audit, enforceRateLimit, uuid } from '../lib/db.js'
 import { requireUser } from '../lib/security.js'
 import { validateVideoProject } from '../lib/video-project.js'
 import { toOpenReelProject } from '../lib/openreel-adapter.js'
+import { listAvailable, providerBaseUrl } from '../lib/ai.js'
 
 function mapProject(row, scenes, media) {
   return {
@@ -85,11 +86,13 @@ async function insertProject(ctx, user, value) {
 
 
 async function generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds) {
-  if (!ctx.env.OPENAI_API_KEY) {
-    throw new ApiError(503, 'AI generation is not set up on this deployment. The operator needs to set OPENAI_API_KEY.', {
+  const available = listAvailable(ctx.env)
+  if (!available.length) {
+    throw new ApiError(503, 'AI generation is not set up on this deployment. Add a provider key in Project Secrets.', {
       code: 'not_configured', missing: ['OPENAI_API_KEY'],
     })
   }
+  const entry = available[0]
 
   const prompt = `Create a short video project from this idea: ${idea}
 Return only valid JSON with this shape:
@@ -102,16 +105,15 @@ Return only valid JSON with this shape:
 }
 Rules: scenes must fit within ${durationSeconds} seconds, not overlap, and end after start. mediaQuery should be 2-4 words for Pixabay footage.`
 
+  const headers = { 'Content-Type': 'application/json' }
+  if (entry.envKey) headers.Authorization = `Bearer ${ctx.env[entry.envKey].trim()}`
   let response
   try {
-    response = await fetch('https://api.openai.com/v1/chat/completions', {
+    response = await fetch(`${providerBaseUrl(entry, ctx.env)}/chat/completions`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${ctx.env.OPENAI_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
+        model: entry.model,
         messages: [{ role: 'user', content: prompt }],
         response_format: { type: 'json_object' },
         temperature: 0.7,
