@@ -4310,6 +4310,15 @@ await test('video project: rejects invalid input', async () => {
 })
 
 
+await test('pixabay search: not configured without PIXABAY_API_KEY', async () => {
+  const user = await register('Pixabay User', 'pixabay-user@example.test', { ip: 'ip-pixabay-user' })
+  const noKeyEnv = { ...env, PIXABAY_API_KEY: undefined }
+  const res = await call('GET', '/api/media/pixabay?q=ocean', { cookie: user.cookie, ip: 'ip-pixabay-user', withEnv: noKeyEnv })
+  assert.equal(res.status, 503, res.text)
+  assert.equal(res.data.code, 'not_configured')
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch

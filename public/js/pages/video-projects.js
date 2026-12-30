@@ -8,6 +8,11 @@ export function videoProjectsPage() {
   const list = h('div', { class: 'video-project-list' })
 
   const title = h('input', { class: 'input', placeholder: 'Project title' })
+  const mediaSearch = h('input', { class: 'input', placeholder: 'Search Pixabay footage' })
+  const searchButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Search')
+  const searchResults = h('div', { class: 'video-search-results' })
+  const selectedMedia = []
+  const selectedList = h('div', { class: 'video-selected-media' })
   const aspectRatio = h('select', { class: 'input' },
     h('option', { value: '9:16' }, '9:16'),
     h('option', { value: '1:1' }, '1:1'),
@@ -79,6 +84,48 @@ export function videoProjectsPage() {
     )
   }
 
+  async function runSearch() {
+    searchResults.replaceChildren(h('p', { class: 'hint' }, 'Searching…'))
+    try {
+      const data = await api(`/api/media/pixabay?q=${encodeURIComponent(mediaSearch.value.trim())}`)
+      const items = data.items || []
+      if (!items.length) {
+        searchResults.replaceChildren(h('p', { class: 'hint' }, 'No footage found.'))
+        return
+      }
+      searchResults.replaceChildren(...items.map((item) => {
+        const useButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Use')
+        useButton.addEventListener('click', () => {
+          if (!selectedMedia.some((m) => m.mediaId === item.mediaId)) {
+            selectedMedia.push(item)
+            renderSelected()
+          }
+        })
+        return h('div', { class: 'card', style: { padding: '8px', marginBottom: '8px' } },
+          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+            h('span', null, item.name),
+            useButton,
+          ),
+        )
+      }))
+    } catch (failure) {
+      searchResults.replaceChildren(h('p', { class: 'form-error' }, failure?.message || 'Search failed.'))
+    }
+  }
+
+  function renderSelected() {
+    if (!selectedMedia.length) {
+      selectedList.replaceChildren(h('p', { class: 'hint' }, 'No media selected.'))
+      return
+    }
+    selectedList.replaceChildren(...selectedMedia.map((item) =>
+      h('div', { class: 'hint' }, `${item.name} · ${item.attribution} · ${item.license}`),
+    ))
+  }
+
+  searchButton.addEventListener('click', runSearch)
+  renderSelected()
+
   createButton.addEventListener('click', async () => {
     error.hidden = true
     const value = title.value.trim()
@@ -92,6 +139,17 @@ export function videoProjectsPage() {
           aspectRatio: aspectRatio.value,
           durationSeconds: Number(durationSeconds.value) || 30,
           script: script.value,
+          media: selectedMedia.map((item) => ({
+            mediaId: item.mediaId,
+            source: item.source,
+            url: item.url,
+            name: item.name,
+            attribution: item.attribution,
+            license: item.license,
+          })),
+          scenes: selectedMedia.length
+            ? [{ sceneId: 's1', startSeconds: 0, endSeconds: Math.min(5, Number(durationSeconds.value) || 30), mediaId: selectedMedia[0].mediaId }]
+            : [],
         },
       })
       toast('Project created.', 'success')
@@ -116,6 +174,10 @@ export function videoProjectsPage() {
         h('div', { class: 'field' }, h('label', null, 'Aspect ratio'), aspectRatio),
         h('div', { class: 'field' }, h('label', null, 'Duration (seconds)'), durationSeconds),
         h('div', { class: 'field' }, h('label', null, 'Script'), script),
+        h('div', { class: 'field' }, h('label', null, 'Pixabay footage'), mediaSearch),
+        searchButton,
+        searchResults,
+        selectedList,
         createButton,
       ),
       list,

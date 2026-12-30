@@ -14,6 +14,7 @@ import { registerSearchRoutes } from './routes/search.js'
 import { registerVideoRoutes } from './routes/video.js'
 import { registerVideoProjectRoutes } from './routes/video-projects.js'
 import { registerImageRoutes } from './routes/images.js'
+import { registerPixabayRoutes } from './routes/pixabay.js'
 
 const router = new Router()
 registerAuthRoutes(router)
@@ -29,6 +30,7 @@ registerSearchRoutes(router)
 registerVideoRoutes(router)
 registerVideoProjectRoutes(router)
 registerImageRoutes(router)
+registerPixabayRoutes(router)
 
 function unavailable(message) {
   return new Response(message, {
