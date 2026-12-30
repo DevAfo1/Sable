@@ -39,20 +39,37 @@ export function videoProjectsPage() {
 
   function renderProject(project) {
     const titleInput = h('input', { class: 'input', value: project.title })
+    const statusSelect = h('select', { class: 'input' },
+      h('option', { value: 'draft' }, 'Draft'),
+      h('option', { value: 'ready' }, 'Ready'),
+      h('option', { value: 'archived' }, 'Archived'),
+    )
+    statusSelect.value = project.status || 'draft'
     const saveButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Save')
     const exportButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Export OpenReel')
-    const status = h('span', { class: 'hint' }, project.status)
+    const deleteButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Delete')
 
     saveButton.addEventListener('click', async () => {
       try {
         await api(`/api/video-projects/${encodeURIComponent(project.projectId)}`, {
           method: 'PATCH',
-          body: { title: titleInput.value.trim() || project.title },
+          body: { title: titleInput.value.trim() || project.title, status: statusSelect.value },
         })
         toast('Project saved.', 'success')
         await load()
       } catch (failure) {
         toast(failure?.message || 'Could not save project.', 'error')
+      }
+    })
+
+    deleteButton.addEventListener('click', async () => {
+      if (!window.confirm('Delete this video project?')) return
+      try {
+        await api(`/api/video-projects/${encodeURIComponent(project.projectId)}`, { method: 'DELETE' })
+        toast('Project deleted.', 'success')
+        await load()
+      } catch (failure) {
+        toast(failure?.message || 'Could not delete project.', 'error')
       }
     })
 
@@ -75,11 +92,12 @@ export function videoProjectsPage() {
     return h('div', { class: 'card', style: { marginBottom: '12px', padding: '12px' } },
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' } },
         titleInput,
-        status,
+        statusSelect,
       ),
       h('div', { style: { display: 'flex', gap: '8px' } },
         saveButton,
         exportButton,
+        deleteButton,
       ),
     )
   }

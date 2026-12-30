@@ -4310,6 +4310,27 @@ await test('video project: rejects invalid input', async () => {
 })
 
 
+await test('video project: owner scoping hides projects from other users', async () => {
+  const owner = await register('VP Owner', 'vp-owner@example.test', { ip: 'ip-vp-owner' })
+  const other = await register('VP Other', 'vp-other@example.test', { ip: 'ip-vp-other' })
+  const create = await call('POST', '/api/video-projects', {
+    cookie: owner.cookie, ip: 'ip-vp-owner',
+    body: { title: 'Private project', aspectRatio: '16:9', durationSeconds: 10 },
+  })
+  assert.equal(create.status, 201, create.text)
+  const projectId = create.data.project.projectId
+
+  const read = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}`, { cookie: other.cookie, ip: 'ip-vp-other' })
+  assert.equal(read.status, 404, read.text)
+
+  const removed = await call('DELETE', `/api/video-projects/${encodeURIComponent(projectId)}`, { cookie: other.cookie, ip: 'ip-vp-other' })
+  assert.equal(removed.status, 404, removed.text)
+
+  const ownerRead = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}`, { cookie: owner.cookie, ip: 'ip-vp-owner' })
+  assert.equal(ownerRead.status, 200, ownerRead.text)
+})
+
+
 await test('pixabay search: not configured without PIXABAY_API_KEY', async () => {
   const user = await register('Pixabay User', 'pixabay-user@example.test', { ip: 'ip-pixabay-user' })
   const noKeyEnv = { ...env, PIXABAY_API_KEY: undefined }
