@@ -1,0 +1,238 @@
+  assert.ok(rows.every((row) => row.status === 'refused' && row.message_id === done.assistantMessageId))
+  assert.deepEqual(rows.map((row) => row.id), results.map((call) => call.id))
+  assert.equal(rows[1].input, null, 'unaccepted arguments are not stored as the input')
+
+  const saved = (await call('GET', `/api/conversations/${refuseConv}`, { cookie: skyler.cookie })).data.messages.find((message) => message.id === done.assistantMessageId)
+  assert.equal(saved.skillCalls.length, 4)
+  assert.ok(saved.skillCalls.every((call) => call.status === 'refused'))
+})
+
+await test('skills: a skill whose provider was disconnected is not offered to the model and any call for it is refused', async () => {
+  const created = await call('POST', '/api/conversations', { cookie: skyler.cookie, withEnv: INT_ENV, body: { surface: 'chat', title: 'Disconnected', skills: ['gmail_recent'] } })
+  assert.equal(created.status, 201, created.text)
+  const gapConv = created.data.conversation.id
+  // Simulate the person disconnecting Gmail after enabling the skill.
+  await d1.prepare("DELETE FROM integrations WHERE user_id = ? AND provider = 'gmail'").bind(skyler.user.id).run()
+
+  clearStubs()
+  stubSkillModel([{ id: 'call_gap', name: 'gmail_recent', arguments: '{}' }], 'I cannot reach Gmail right now.')
+  const before = upstream.length
+  const res = await call('POST', `/api/conversations/${gapConv}/messages`, { cookie: skyler.cookie, withEnv: INT_ENV, ip: 'ip-skyler-gap', body: { content: 'Check my inbox', model: 'auto' } })
+  assert.equal(res.status, 200, res.text)
+  const model = modelCallsSince(before)
+  assert.equal(model.length, 2)
+  assert.equal('tools' in model[0].body, false, 'no tools are sent when none are usable')
+  assert.equal('tool_choice' in model[0].body, false)
+  const system = model[0].body.messages[0].content
+  assert.ok(system.includes('You have no tools in this workspace'), 'the original no-tools wording is kept')
+  assert.ok(!system.includes('gmail_recent'))
+  assert.equal(gmailApiCallsSince(before).length, 0, 'nothing is sent to a disconnected provider')
+
+  const events = parseSse(res.text)
+  const result = events.find((event) => event.event === 'skill_result')?.data
+  const done = events.find((event) => event.event === 'done')?.data
+  assert.equal(result.status, 'refused')
+  assert.equal(result.error, 'Connect Gmail on the Integrations page before using this skill.')
+  assert.equal(done.status, 'complete')
+  const rows = await skillCallRows(skyler.user.id, gapConv)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].status, 'refused')
+
+  // The switch stays as the person left it; reconnecting makes the skill usable again.
+  assert.deepEqual((await call('GET', `/api/conversations/${gapConv}`, { cookie: skyler.cookie })).data.skills, ['gmail_recent'])
+  await connectSkillProvider(skyler, 'gmail', 'ya29.skills-access')
+  const usableAgain = await call('GET', `/api/conversations/${gapConv}`, { cookie: skyler.cookie })
+  assert.equal(usableAgain.data.messages.find((message) => message.id === done.assistantMessageId).skillCalls[0].status, 'refused')
+})
+
+await test('skills: at most six skill calls run in one message; the rest are refused and logged without reaching the provider', async () => {
+  const created = await call('POST', '/api/conversations', { cookie: skyler.cookie, withEnv: INT_ENV, body: { surface: 'chat', title: 'Many calls', skills: ['gmail_recent'] } })
+  assert.equal(created.status, 201, created.text)
+  const capConv = created.data.conversation.id
+  clearStubs()
+  stubReply('gmail/v1/users/me/messages?', { body: { messages: [] } })
+  const calls = Array.from({ length: 8 }, (_, index) => ({ id: `call_cap_${index}`, name: 'gmail_recent', arguments: '{}' }))
+  stubSkillModel(calls, 'Checked as much as one message allows.')
+
+  const before = upstream.length
+  const res = await call('POST', `/api/conversations/${capConv}/messages`, { cookie: skyler.cookie, withEnv: INT_ENV, ip: 'ip-skyler-cap', body: { content: 'Check eight things', model: 'auto' } })
+  assert.equal(res.status, 200, res.text)
+  const events = parseSse(res.text)
+  const results = events.filter((event) => event.event === 'skill_result').map((event) => event.data)
+  const done = events.find((event) => event.event === 'done')?.data
+  assert.equal(results.length, 8)
+  assert.equal(results.filter((call) => call.status === 'ok').length, 6)
+  const refused = results.filter((call) => call.status === 'refused')
+  assert.equal(refused.length, 2)
+  assert.ok(refused.every((call) => /at most 6 skill calls/.test(call.error)))
+  assert.ok(refused.every((call) => call.itemCount === null))
+  assert.equal(gmailApiCallsSince(before).filter((item) => item.url.includes('/messages?')).length, 6, 'refused calls never reach Gmail')
+  assert.equal(done.status, 'complete', done.error)
+  assert.equal(done.skillCalls.length, 8)
+
+  const model = modelCallsSince(before)
+  assert.equal(model.length, 2)
+  const toolMessages = model[1].body.messages.filter((message) => message.role === 'tool')
+  assert.equal(toolMessages.length, 8, 'refusals are reported back to the model too')
+  assert.equal(JSON.parse(toolMessages[6].content).ok, false)
+  assert.equal(toolMessages[6].tool_call_id, 'call_cap_6')
+
+  const rows = await skillCallRows(skyler.user.id, capConv)
+  assert.equal(rows.length, 8)
+  assert.equal(rows.filter((row) => row.status === 'ok').length, 6)
+  assert.equal(rows.filter((row) => row.status === 'refused').length, 2)
+  assert.ok(rows.every((row) => row.message_id === done.assistantMessageId))
+})
+
+await test('skills: deleting a message removes its call log, and purging a conversation removes its skills and calls', async () => {
+  // The reply saved by the first streaming test carries one call row.
+  assert.equal((await skillCallRows(skyler.user.id, skillConv)).length, 1)
+  const removed = await call('DELETE', `/api/messages/${mainAssistantId}`, { cookie: skyler.cookie, ip: 'ip-skyler-del' })
+  assert.equal(removed.status, 200, removed.text)
+  assert.equal((await skillCallRows(skyler.user.id, skillConv)).length, 0, 'deleting the reply removes the calls attached to it')
+  const afterDelete = await call('GET', `/api/conversations/${skillConv}`, { cookie: skyler.cookie })
+  const tombstone = afterDelete.data.messages.find((message) => message.id === mainAssistantId)
+  assert.equal(tombstone.deleted, true)
+  assert.equal('skillCalls' in tombstone, false, 'a deleted message never shows skill calls')
+
+  // Add a call row that is not tied to any message, then delete and purge the conversation.
+  await d1.prepare(
+    `INSERT INTO skill_calls (id, user_id, conversation_id, message_id, skill, provider, action, input, status, item_count, error, created_at, finished_at)
+     VALUES (?, ?, ?, NULL, 'gmail_recent', 'gmail', 'recent', 'from:invoice', 'refused', NULL, 'test row', ?, ?)`,
+  ).bind(crypto.randomUUID(), skyler.user.id, skillConv, Date.now(), Date.now()).run()
+  assert.equal((await skillCallRows(skyler.user.id, skillConv)).length, 1)
+  const enabledBefore = await d1.prepare('SELECT COUNT(*) AS n FROM conversation_skills WHERE conversation_id = ?').bind(skillConv).first()
+  assert.equal(enabledBefore.n, 1)
+
+  const gone = await call('DELETE', `/api/conversations/${skillConv}`, { cookie: skyler.cookie })
+  assert.equal(gone.status, 200, gone.text)
+  const restored = await call('POST', `/api/conversations/${skillConv}/restore`, { cookie: skyler.cookie })
+  assert.equal(restored.status, 200, 'restoring inside the undo window still works')
+  assert.equal((await skillCallRows(skyler.user.id, skillConv)).length, 1, 'undo keeps the log')
+  await call('DELETE', `/api/conversations/${skillConv}`, { cookie: skyler.cookie })
+  await d1.prepare('UPDATE conversations SET deleted_at = ? WHERE id = ?').bind(Date.now() - 11 * 60 * 1000, skillConv).run()
+  const list = await call('GET', '/api/conversations', { cookie: skyler.cookie })
+  assert.equal(list.status, 200)
+  assert.equal(list.data.conversations.some((entry) => entry.id === skillConv), false)
+  assert.equal((await skillCallRows(skyler.user.id, skillConv)).length, 0, 'skill calls are purged with the conversation')
+  const enabledAfter = await d1.prepare('SELECT COUNT(*) AS n FROM conversation_skills WHERE conversation_id = ?').bind(skillConv).first()
+  assert.equal(enabledAfter.n, 0, 'enabled skills are purged with the conversation')
+})
+
+const ravi = await register('Ravi Rounds', 'ravi-rounds@example.test', { ip: 'ip-ravi' })
+await connectSkillProvider(ravi, 'gmail', 'ya29.ravi-access')
+const raviCreated = await call('POST', '/api/conversations', { cookie: ravi.cookie, withEnv: INT_ENV, body: { surface: 'chat', title: 'Rounds', skills: ['gmail_recent'] } })
+assert.equal(raviCreated.status, 201, raviCreated.text)
+const raviConv = raviCreated.data.conversation.id
+
+await test('skills: an assistant that keeps asking for skills with no answer is stopped after three rounds and its calls stay visible', async () => {
+  clearStubs()
+  stubReply('gmail/v1/users/me/messages?', { body: { messages: [] } })
+  stubReply('api.openai.com', () => skillToolReply([{ id: 'call_loop', name: 'gmail_recent', arguments: '{}' }]))
+
+  const before = upstream.length
+  const res = await call('POST', `/api/conversations/${raviConv}/messages`, { cookie: ravi.cookie, withEnv: INT_ENV, ip: 'ip-ravi', body: { content: 'Check my inbox forever', model: 'auto' } })
+  assert.equal(res.status, 200, res.text)
+  const events = parseSse(res.text)
+  const done = events.find((event) => event.event === 'done')?.data
+  assert.equal(modelCallsSince(before).length, 3, 'three model rounds at most')
+  assert.equal(gmailApiCallsSince(before).filter((item) => item.url.includes('/messages?')).length, 3, 'one skill run per round')
+  const results = events.filter((event) => event.event === 'skill_result').map((event) => event.data)
+  assert.equal(results.length, 3)
+  assert.ok(results.every((call) => call.status === 'ok'))
+  assert.equal(done.status, 'error')
+  assert.match(done.error, /more times than one message allows/)
+  assert.equal(done.skillCalls.length, 3)
+
+  // Nothing was written by the model, but the calls are still attached to a saved error message.
+  const rows = await skillCallRows(ravi.user.id, raviConv)
+  assert.equal(rows.length, 3)
+  const messageId = rows[0].message_id
+  assert.ok(messageId, 'the calls are attached to a persisted message')
+  assert.ok(rows.every((row) => row.message_id === messageId))
+  const history = await call('GET', `/api/conversations/${raviConv}`, { cookie: ravi.cookie })
+  const saved = history.data.messages.find((message) => message.id === messageId)
+  assert.ok(saved, 'the error message is in history')
+  assert.equal(saved.role, 'assistant')
+  assert.equal(saved.status, 'error')
+  assert.equal(saved.content, '')
+  assert.match(saved.meta.error, /more times than one message allows/)
+  assert.equal(saved.skillCalls.length, 3)
+  assert.equal(saved.skillCalls[0].status, 'ok')
+  assert.equal(saved.skillCalls[0].itemCount, 0)
+  assert.ok(!history.text.includes('ya29.ravi-access'))
+})
+
+await test('skills: the per-account skill limit is enforced and refused calls are logged without contacting the provider', async () => {
+  // Put Ravi's Gmail skill counter at its limit (30 per ten minutes) without waiting.
+  await d1.prepare(
+    `INSERT INTO rate_limits (key, count, window_start, expires_at) VALUES (?, 30, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET count = 30, window_start = excluded.window_start, expires_at = excluded.expires_at`,
+  ).bind(`skill:run:gmail:${ravi.user.id}`, Date.now(), Date.now() + 600_000).run()
+  clearStubs()
+  stubSkillModel([{ id: 'call_limited', name: 'gmail_recent', arguments: '{}' }], 'I hit the skill limit.')
+
+  const before = upstream.length
+  const res = await call('POST', `/api/conversations/${raviConv}/messages`, { cookie: ravi.cookie, withEnv: INT_ENV, ip: 'ip-ravi', body: { content: 'One more inbox check', model: 'auto' } })
+  assert.equal(res.status, 200, res.text)
+  const events = parseSse(res.text)
+  const result = events.find((event) => event.event === 'skill_result')?.data
+  const done = events.find((event) => event.event === 'done')?.data
+  assert.equal(result.status, 'refused')
+  assert.match(result.error, /skill limit for now was reached/)
+  assert.equal(result.itemCount, null)
+  assert.equal(gmailApiCallsSince(before).length, 0, 'nothing is sent to Gmail once the limit is reached')
+  assert.equal(done.status, 'complete', 'the reply itself still finishes and says what happened')
+  const rows = (await skillCallRows(ravi.user.id, raviConv)).filter((row) => row.id === result.id)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].status, 'refused')
+  assert.equal(rows[0].input, null)
+  assert.equal(rows[0].message_id, done.assistantMessageId)
+
+  // Another account's limit is separate: Skyler can still use the same skill.
+  clearStubs()
+  stubReply('gmail/v1/users/me/messages?', { body: { messages: [] } })
+  stubSkillModel([{ id: 'call_free', name: 'gmail_recent', arguments: '{}' }], 'Skyler is not limited.')
+  const otherConv = (await call('POST', '/api/conversations', { cookie: skyler.cookie, withEnv: INT_ENV, body: { surface: 'chat', title: 'Still allowed', skills: ['gmail_recent'] } })).data.conversation.id
+  const other = await call('POST', `/api/conversations/${otherConv}/messages`, { cookie: skyler.cookie, withEnv: INT_ENV, ip: 'ip-skyler-free', body: { content: 'Check mine', model: 'auto' } })
+  assert.equal(other.status, 200, other.text)
+  assert.equal(parseSse(other.text).find((event) => event.event === 'skill_result')?.data.status, 'ok')
+})
+
+await test('skills: confirmed account deletion removes the call log and enabled skills', async () => {
+  const nina = await register('Nina Skillclean', 'nina-skillclean@example.test', { ip: 'ip-nina' })
+  clearStubs()
+  await connectSkillProvider(nina, 'gmail', 'ya29.nina-access')
+  const created = await call('POST', '/api/conversations', { cookie: nina.cookie, withEnv: INT_ENV, body: { surface: 'chat', title: 'Nina thread', skills: ['gmail_recent'] } })
+  assert.equal(created.status, 201, created.text)
+  const ninaConv = created.data.conversation.id
+  await d1.prepare(
+    `INSERT INTO skill_calls (id, user_id, conversation_id, message_id, skill, provider, action, input, status, item_count, error, created_at, finished_at)
+     VALUES (?, ?, ?, NULL, 'gmail_recent', 'gmail', 'recent', 'from:bank', 'ok', 1, NULL, ?, ?)`,
+  ).bind(crypto.randomUUID(), nina.user.id, ninaConv, Date.now(), Date.now()).run()
+  const countFor = async (table) => (await d1.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).bind(nina.user.id).first()).n
+  assert.equal(await countFor('skill_calls'), 1)
+  assert.equal(await countFor('conversation_skills'), 1)
+
+  const request = await call('POST', '/api/auth/account/delete-request', { ip: 'ip-nina', cookie: nina.cookie, body: { password: PASSWORD } })
+  assert.equal(request.status, 202, request.text)
+  const deleteToken = tokenFromLastEmail('nina-skillclean@example.test', '/confirm-deletion')
+  assert.ok(deleteToken, 'the deletion email carries a link')
+  const confirmed = await call('POST', '/api/auth/account/confirm-deletion', { ip: 'ip-nina', body: { token: deleteToken } })
+  assert.equal(confirmed.status, 200, confirmed.text)
+  assert.equal(await countFor('skill_calls'), 0, 'skill calls are deleted with the account')
+  assert.equal(await countFor('conversation_skills'), 0, 'enabled skills are deleted with the account')
+  const session = await call('GET', '/api/auth/session', { cookie: nina.cookie })
+  assert.equal(session.data?.user ?? null, null, 'the session no longer works')
+  clearStubs()
+})
+
+/* -------------------------------- Summary -------------------------------- */
+
+globalThis.fetch = realFetch
+const failed = results.filter((result) => !result.ok)
+console.log(`\n${results.length - failed.length}/${results.length} API checks passed`)
+if (failed.length) {
+  console.log('Failed: ' + failed.map((result) => result.name).join('; '))
+  process.exitCode = 1
+}
