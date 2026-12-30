@@ -1,0 +1,475 @@
+    css: 'body { color: #222; }',
+    js: '',
+  }
+  const edited = await call('PUT', `/api/sites/${id}`, { cookie: sam.cookie, ip: 'ip-sam-pub', body: second })
+  assert.equal(edited.status, 200, edited.text)
+  assert.equal(edited.data.site.status, 'published')
+  assert.equal(edited.data.site.slug, published.slug, 'saving keeps the live address')
+  assert.equal(edited.data.site.hasUnpublishedChanges, true)
+  const stillFirst = await call('GET', published.url)
+  assert.ok(stillFirst.text.includes('First version'), 'the live page still has the published snapshot')
+  assert.ok(!stillFirst.text.includes('Second version'), 'unpublished edits never leak to the live page')
+  assert.ok(stillFirst.text.includes('<title>A &amp; B &lt;site&gt;</title>'), 'the published name is unchanged too')
+
+  // The preview shows the saved draft right away.
+  const draftPreview = await call('GET', `/preview/sites/${id}`, { cookie: sam.cookie })
+  assert.ok(draftPreview.text.includes('Second version'))
+  assert.ok(draftPreview.text.includes('<title>Second title</title>'))
+
+  // Publishing again keeps the same slug and swaps the live snapshot.
+  const pubAgain = await call('POST', `/api/sites/${id}/publish`, { cookie: sam.cookie, ip: 'ip-sam-pub' })
+  assert.equal(pubAgain.status, 200, pubAgain.text)
+  assert.equal(pubAgain.data.site.slug, published.slug, 'publishing again keeps the same address')
+  assert.equal(pubAgain.data.site.hasUnpublishedChanges, false)
+  assert.equal(pubAgain.data.site.publishedName, 'Second title')
+  const nowSecond = await call('GET', published.url)
+  assert.ok(nowSecond.text.includes('Second version'))
+  assert.ok(nowSecond.text.includes('<title>Second title</title>'))
+  assert.ok(!nowSecond.text.includes('First version'))
+
+  // Unpublishing kills the link immediately and clears the snapshot; republishing mints a new link.
+  const unpub = await call('POST', `/api/sites/${id}/unpublish`, { cookie: sam.cookie, ip: 'ip-sam-pub' })
+  assert.equal(unpub.status, 200, unpub.text)
+  assert.equal(unpub.data.site.status, 'draft')
+  assert.equal(unpub.data.site.slug, null)
+  assert.equal(unpub.data.site.url, null)
+  assert.equal(unpub.data.site.publishedAt, null)
+  assert.equal((await call('GET', published.url)).status, 404, 'the unpublished link stops working')
+  const row = await d1.prepare('SELECT slug, published_at, published_html, published_css, published_js, published_name FROM sites WHERE id = ?').bind(id).first()
+  assert.deepEqual({ ...row }, { slug: null, published_at: null, published_html: null, published_css: null, published_js: null, published_name: null })
+  const unpubAgain = await call('POST', `/api/sites/${id}/unpublish`, { cookie: sam.cookie, ip: 'ip-sam-pub' })
+  assert.equal(unpubAgain.status, 200, 'unpublishing an unpublished site is harmless')
+  const repub = await call('POST', `/api/sites/${id}/publish`, { cookie: sam.cookie, ip: 'ip-sam-pub' })
+  assert.equal(repub.status, 200, repub.text)
+  assert.notEqual(repub.data.site.slug, published.slug, 'republishing creates a new public link')
+  assert.equal((await call('GET', published.url)).status, 404, 'the old link stays dead')
+  const fresh = await call('GET', repub.data.site.url)
+  assert.equal(fresh.status, 200)
+  assert.ok(fresh.text.includes('Second version'))
+
+  // Deleting removes the site, the link and the preview.
+  const removed = await call('DELETE', `/api/sites/${id}`, { cookie: sam.cookie, ip: 'ip-sam-pub' })
+  assert.equal(removed.status, 200, removed.text)
+  assert.equal((await call('GET', `/${'api/sites'}/${id}`, { cookie: sam.cookie })).status, 404)
+  assert.equal((await call('GET', repub.data.site.url)).status, 404, 'a deleted site’s link stops working')
+  assert.equal((await call('GET', `/preview/sites/${id}`, { cookie: sam.cookie })).status, 404)
+  assert.equal((await call('DELETE', `/api/sites/${id}`, { cookie: sam.cookie })).status, 404)
+
+  // Audit trail: actions and links, never code.
+  const logs = await d1.prepare('SELECT action, detail FROM audit_logs WHERE user_id = ? ORDER BY created_at').bind(sam.user.id).all()
+  const actions = logs.results.map((entry) => entry.action)
+  for (const action of ['site.created', 'site.published', 'site.unpublished', 'site.deleted']) assert.ok(actions.includes(action), `audited ${action}`)
+  assert.ok(logs.results.some((entry) => entry.action === 'site.published' && entry.detail === `/sites/${published.slug}`))
+  assert.ok(logs.results.some((entry) => entry.action === 'site.deleted' && entry.detail === 'Second title'), 'the delete audit records the current site name')
+  assert.ok(logs.results.every((entry) => !String(entry.detail).includes('Second version') && !String(entry.detail).includes('background:')), 'audit rows never contain site code')
+})
+
+await test('sites: creating, saving and publishing are rate limited per account', async () => {
+  const rita = await register('Rita Sites', 'rita-sites@example.test', { ip: 'ip-rita-sites' })
+  const createdIds = []
+  for (let i = 0; i < 30; i += 1) {
+    const res = await call('POST', '/api/sites', { cookie: rita.cookie, ip: 'ip-rita-sites', body: { name: `Site ${i}` } })
+    assert.equal(res.status, 201, `create ${i + 1}: ${res.text}`)
+    createdIds.push(res.data.site.id)
+  }
+  const overCreate = await call('POST', '/api/sites', { cookie: rita.cookie, ip: 'ip-rita-sites', body: {} })
+  assert.equal(overCreate.status, 429, overCreate.text)
+  assert.match(overCreate.data.error, /Sites were created too often/)
+  assert.ok(Number(overCreate.headers.get('retry-after')) > 0, 'Retry-After is sent')
+  assert.equal((await call('GET', '/api/sites', { cookie: rita.cookie })).data.sites.length, 30, 'the 31st create added nothing')
+
+  const id = createdIds[0]
+  for (let i = 0; i < 300; i += 1) {
+    const res = await call('PUT', `/api/sites/${id}`, { cookie: rita.cookie, ip: 'ip-rita-sites', body: { name: 'Rita site', html: `v${i}`, css: '', js: '' } })
+    assert.equal(res.status, 200, `save ${i + 1}: ${res.text}`)
+  }
+  const overSave = await call('PUT', `/api/sites/${id}`, { cookie: rita.cookie, ip: 'ip-rita-sites', body: { name: 'Rita site', html: 'too late', css: '', js: '' } })
+  assert.equal(overSave.status, 429, overSave.text)
+  assert.ok(Number(overSave.headers.get('retry-after')) > 0, 'Retry-After is sent')
+  assert.match(overSave.data.error, /Sites were saved too often/)
+  assert.equal((await call('GET', `/api/sites/${id}`, { cookie: rita.cookie })).data.site.html, 'v299', 'the 301st save changed nothing')
+
+  for (let i = 0; i < 60; i += 1) {
+    const res = await call('POST', `/api/sites/${id}/publish`, { cookie: rita.cookie, ip: 'ip-rita-sites' })
+    assert.equal(res.status, 200, `publish ${i + 1}: ${res.text}`)
+  }
+  const overPublish = await call('POST', `/api/sites/${id}/publish`, { cookie: rita.cookie, ip: 'ip-rita-sites' })
+  assert.equal(overPublish.status, 429, overPublish.text)
+  assert.match(overPublish.data.error, /Sites were published too often/)
+  assert.ok(Number(overPublish.headers.get('retry-after')) > 0, 'Retry-After is sent')
+  const overUnpublish = await call('POST', `/api/sites/${id}/unpublish`, { cookie: rita.cookie, ip: 'ip-rita-sites' })
+  assert.equal(overUnpublish.status, 429, 'unpublishing shares the publish limit')
+
+  // The limits are per account: another account can still create and save.
+  const other = await register('Owen Sites', 'owen-sites@example.test', { ip: 'ip-owen-sites' })
+  const own = await call('POST', '/api/sites', { cookie: other.cookie, ip: 'ip-owen-sites', body: {} })
+  assert.equal(own.status, 201, own.text)
+  const ownSave = await call('PUT', `/api/sites/${own.data.site.id}`, { cookie: other.cookie, ip: 'ip-owen-sites', body: { name: 'Mine', html: '<p>ok</p>', css: '', js: '' } })
+  assert.equal(ownSave.status, 200, ownSave.text)
+})
+
+/* ---------------------------------- Skills -------------------------------- */
+
+/** Build a text/event-stream Response for a stubbed model round. */
+function sseReply(events) {
+  const encoder = new TextEncoder()
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const event of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+      controller.close()
+    },
+  }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+}
+
+function skillTextReply(text) {
+  return sseReply([{ choices: [{ delta: { content: text } }] }])
+}
+
+/** A model round that only asks for skills; the name arrives first and the arguments in two pieces. */
+function skillToolReply(calls) {
+  const events = []
+  calls.forEach((call, index) => {
+    events.push({ choices: [{ delta: { tool_calls: [{ index, id: call.id, type: 'function', function: { name: call.name, arguments: '' } }] } }] })
+    const args = call.arguments || ''
+    const half = Math.ceil(args.length / 2)
+    events.push({ choices: [{ delta: { tool_calls: [{ index, function: { arguments: args.slice(0, half) } }] } }] })
+    events.push({ choices: [{ delta: { tool_calls: [{ index, function: { arguments: args.slice(half) } }] } }] })
+  })
+  return sseReply(events)
+}
+
+/** Stub the model so the first round asks for the given skills and any later round writes the answer. */
+function stubSkillModel(calls, answer) {
+  stubReply('api.openai.com', ({ rawBody }) => {
+    const body = rawBody ? JSON.parse(rawBody) : {}
+    const last = body.messages?.at(-1)
+    return last?.role === 'tool' ? skillTextReply(answer) : skillToolReply(calls)
+  })
+}
+
+/** Insert a connected integration row directly, with the token sealed exactly as the OAuth callback would. */
+async function connectSkillProvider(session, provider, token) {
+  const accessEnc = await encryptToken(INT_ENV, token)
+  await d1.prepare(
+    `INSERT INTO integrations (id, user_id, provider, account, scopes, access_enc, refresh_enc, expires_at, connected_at, last_used_at)
+     VALUES (?, ?, ?, ?, 'read', ?, NULL, ?, ?, NULL)
+     ON CONFLICT(user_id, provider) DO UPDATE SET
+       access_enc = excluded.access_enc, refresh_enc = NULL, expires_at = excluded.expires_at, connected_at = excluded.connected_at`,
+  ).bind(crypto.randomUUID(), session.user.id, provider, `${provider}-skills`, accessEnc, Date.now() + 3600_000, Date.now()).run()
+}
+
+async function skillCallRows(userId, conversationId) {
+  const { results } = await d1.prepare('SELECT * FROM skill_calls WHERE user_id = ? AND conversation_id = ? ORDER BY created_at ASC, rowid ASC').bind(userId, conversationId).all()
+  return results || []
+}
+
+function modelCallsSince(index) {
+  return upstream.slice(index).filter((item) => item.url === 'https://api.openai.com/v1/chat/completions')
+}
+
+function gmailApiCallsSince(index) {
+  return upstream.slice(index).filter((item) => item.url.includes('gmail.googleapis.com'))
+}
+
+const skyler = await register('Skyler Skills', 'skyler-skills@example.test', { ip: 'ip-skyler' })
+const fiona = await register('Fiona Foreign', 'fiona-foreign@example.test', { ip: 'ip-fiona' })
+const SKILL_ANSWER = 'Your two newest bills are from Billing: “Invoice for March” and a lunch note from Sam.'
+
+await test('skills: unauthenticated callers are refused; the list is honest about configuration and connections', async () => {
+  assert.equal((await call('GET', '/api/skills')).status, 401, 'listing skills needs a session')
+
+  const plain = await call('GET', '/api/skills', { cookie: skyler.cookie })
+  assert.equal(plain.status, 200, plain.text)
+  assert.deepEqual(plain.data.skills.map((skill) => skill.id), ['gmail_recent', 'calendar_upcoming', 'drive_recent', 'github_repos', 'slack_channels', 'notion_search'])
+  for (const skill of plain.data.skills) {
+    assert.equal(skill.configured, false, `${skill.id} is not configured without credentials`)
+    assert.equal(skill.connected, false)
+    assert.equal(skill.available, false)
+    assert.ok(skill.missing.includes('TOKEN_ENCRYPTION_KEY'), `${skill.id} names the missing encryption key`)
+    assert.ok(skill.name.length > 3 && skill.description.length > 30, `${skill.id} has real copy`)
+    assert.ok(skill.providerName && skill.providerIcon && skill.action)
+    assert.match(skill.description, /Read-only|read-only|Read the|List the|Search the/)
+  }
+  assert.ok(!plain.text.includes('access_enc') && !plain.text.includes('refresh_enc') && !plain.text.includes('ya29.'))
+
+  await connectSkillProvider(skyler, 'gmail', 'ya29.skills-access')
+  const configured = await call('GET', '/api/skills', { cookie: skyler.cookie, withEnv: INT_ENV })
+  assert.equal(configured.status, 200, configured.text)
+  const byId = Object.fromEntries(configured.data.skills.map((skill) => [skill.id, skill]))
+  assert.equal(byId.gmail_recent.configured, true)
+  assert.equal(byId.gmail_recent.connected, true)
+  assert.equal(byId.gmail_recent.available, true)
+  assert.deepEqual(byId.gmail_recent.missing, [])
+  assert.equal(byId.gmail_recent.query.label, 'Optional Gmail search')
+  assert.equal(byId.gmail_recent.provider, 'gmail')
+  assert.equal(byId.gmail_recent.action, 'recent')
+  assert.equal(byId.calendar_upcoming.configured, true)
+  assert.equal(byId.calendar_upcoming.connected, false)
+  assert.equal(byId.calendar_upcoming.available, false)
+  assert.ok(!configured.text.includes('ya29.skills-access'), 'tokens never appear in the skill list')
+
+  // A connection belongs to one account only.
+  const fionaList = await call('GET', '/api/skills', { cookie: fiona.cookie, withEnv: INT_ENV })
+  assert.equal(fionaList.data.skills.find((skill) => skill.id === 'gmail_recent').connected, false)
+  assert.equal(fionaList.data.skills.find((skill) => skill.id === 'gmail_recent').available, false)
+})
+
+let skillConv = null
+await test('skills: enabling needs a configured, connected provider; unknown skills and foreign conversations are refused', async () => {
+  const notList = await call('POST', '/api/conversations', { cookie: skyler.cookie, body: { surface: 'chat', skills: 'gmail_recent' } })
+  assert.equal(notList.status, 400)
+  assert.equal(notList.data.code, 'invalid_skills')
+  const unknown = await call('POST', '/api/conversations', { cookie: skyler.cookie, body: { surface: 'chat', skills: ['gmail_send'] } })
+  assert.equal(unknown.status, 400)
+  assert.equal(unknown.data.code, 'unknown_skill')
+  const tooMany = await call('POST', '/api/conversations', { cookie: skyler.cookie, body: { surface: 'chat', skills: Array(13).fill('gmail_recent') } })
+  assert.equal(tooMany.status, 400)
+  assert.match(tooMany.data.error, /at most 12 skills/)
+
+  // No credentials on the deployment: the refusal names what the operator must set.
+  const unconfigured = await call('GET', '/api/conversations', { cookie: skyler.cookie })
+  assert.equal(unconfigured.status, 200)
+  const blocked = await call('POST', '/api/conversations', { cookie: skyler.cookie, body: { surface: 'chat', skills: ['gmail_recent'] } })
+  assert.equal(blocked.status, 503)
+  assert.equal(blocked.data.code, 'not_configured')
+  assert.ok(blocked.data.missing.includes('TOKEN_ENCRYPTION_KEY'))
+
+  // Configured, but Fiona has not connected Gmail.
+  const notConnected = await call('POST', '/api/conversations', { cookie: fiona.cookie, withEnv: INT_ENV, body: { surface: 'chat', skills: ['gmail_recent'] } })
+  assert.equal(notConnected.status, 409)
+  assert.equal(notConnected.data.code, 'not_connected')
+  assert.equal(notConnected.data.provider, 'gmail')
+
+  // Skyler has Gmail connected: creating with a skill enabled works and round-trips.
+  const created = await call('POST', '/api/conversations', { cookie: skyler.cookie, withEnv: INT_ENV, body: { surface: 'chat', title: 'Skills thread', skills: ['gmail_recent'] } })
+  assert.equal(created.status, 201, created.text)
+  assert.deepEqual(created.data.skills, ['gmail_recent'])
+  skillConv = created.data.conversation.id
+  assert.deepEqual((await call('GET', `/api/conversations/${skillConv}`, { cookie: skyler.cookie })).data.skills, ['gmail_recent'])
+
+  // PATCH replaces the whole list; a PATCH without `skills` leaves it alone.
+  const renamed = await call('PATCH', `/api/conversations/${skillConv}`, { cookie: skyler.cookie, body: { title: 'Skills thread renamed' } })
+  assert.equal(renamed.status, 200)
+  assert.equal('skills' in renamed.data, false)
+  assert.deepEqual((await call('GET', `/api/conversations/${skillConv}`, { cookie: skyler.cookie })).data.skills, ['gmail_recent'])
+
+  const badPatch = await call('PATCH', `/api/conversations/${skillConv}`, { cookie: skyler.cookie, withEnv: INT_ENV, body: { skills: ['slack_channels'] } })
+  assert.equal(badPatch.status, 409)
+  assert.equal(badPatch.data.code, 'not_connected')
+  assert.deepEqual((await call('GET', `/api/conversations/${skillConv}`, { cookie: skyler.cookie })).data.skills, ['gmail_recent'], 'a refused change leaves the previous skills in place')
+
+  const unknownPatch = await call('PATCH', `/api/conversations/${skillConv}`, { cookie: skyler.cookie, withEnv: INT_ENV, body: { skills: ['gmail_send'] } })
+  assert.equal(unknownPatch.status, 400)
+
+  // Another account can neither change nor read Skyler's conversation.
+  assert.equal((await call('PATCH', `/api/conversations/${skillConv}`, { cookie: fiona.cookie, withEnv: INT_ENV, body: { skills: [] } })).status, 404)
+  assert.equal((await call('GET', `/api/conversations/${skillConv}`, { cookie: fiona.cookie })).status, 404)
+
+  const empty = await call('PATCH', `/api/conversations/${skillConv}`, { cookie: skyler.cookie, withEnv: INT_ENV, body: { skills: [] } })
+  assert.equal(empty.status, 200)
+  assert.deepEqual(empty.data.skills, [])
+  const back = await call('PATCH', `/api/conversations/${skillConv}`, { cookie: skyler.cookie, withEnv: INT_ENV, body: { skills: ['gmail_recent', 'gmail_recent'] } })
+  assert.equal(back.status, 200)
+  assert.deepEqual(back.data.skills, ['gmail_recent'], 'duplicates are dropped')
+})
+
+let mainAssistantId = null
+await test('skills: the model calls an enabled skill, the call and its input are logged, and the result goes back as data', async () => {
+  clearStubs()
+  stubReply('gmail/v1/users/me/messages?', { body: { messages: [{ id: 's1' }, { id: 's2' }] } })
+  stubReply('gmail/v1/users/me/messages/s1?', {
+    body: {
+      id: 's1', snippet: 'Your invoice for March is ready', internalDate: String(Date.UTC(2026, 11, 28, 9, 30)),
+      payload: { headers: [{ name: 'From', value: 'Billing <billing@example.test>' }, { name: 'Subject', value: 'Invoice for March' }] },
+    },
+  })
+  stubReply('gmail/v1/users/me/messages/s2?', {
+    body: {
+      id: 's2', snippet: 'Lunch on Thursday?', internalDate: String(Date.UTC(2026, 11, 27, 12, 0)),
+      payload: { headers: [{ name: 'From', value: 'Sam <sam@example.test>' }, { name: 'Subject', value: 'Lunch' }] },
+    },
+  })
+  stubSkillModel([{ id: 'call_g1', name: 'gmail_recent', arguments: '{"query":"from:billing newer_than:30d"}' }], SKILL_ANSWER)
+
+  const before = upstream.length
+  const res = await call('POST', `/api/conversations/${skillConv}/messages`, {
+    cookie: skyler.cookie, withEnv: INT_ENV, ip: 'ip-skyler-skill',
+    body: { content: 'Which bills came in recently?', model: 'auto' },
+  })
+  assert.equal(res.status, 200, res.text)
+  const events = parseSse(res.text)
+  const done = events.find((event) => event.event === 'done')?.data
+  const starts = events.filter((event) => event.event === 'skill_start').map((event) => event.data)
+  const results = events.filter((event) => event.event === 'skill_result').map((event) => event.data)
+  assert.equal(starts.length, 1)
+  assert.equal(results.length, 1)
+  const start = starts[0]
+  const result = results[0]
+  assert.ok(start.callId)
+  assert.equal(start.callId, result.id, 'the start and result events describe the same call')
+  assert.equal(start.skill, 'gmail_recent')
+  assert.match(start.skillName, /^Gmail/)
+  assert.equal(start.provider, 'gmail')
+  assert.equal(start.providerName, 'Gmail')
+  assert.equal(start.input, 'from:billing newer_than:30d')
+  assert.equal(result.status, 'ok')
+  assert.equal(result.input, 'from:billing newer_than:30d')
+  assert.equal(result.itemCount, 2)
+  assert.equal(result.error, null)
+  assert.equal(typeof result.finishedAt, 'number')
+  assert.equal(done.status, 'complete', done.error)
+  assert.equal(done.error, null)
+  assert.ok(done.assistantMessageId)
+  mainAssistantId = done.assistantMessageId
+  assert.deepEqual(done.skillCalls.map((call) => call.id), [result.id])
+  assert.equal(events.filter((event) => event.event === 'delta').map((event) => event.data.text).join(''), SKILL_ANSWER)
+
+  // Two model requests: one that asked for the skill, one that received its result.
+  const model = modelCallsSince(before)
+  assert.equal(model.length, 2)
+  const firstBody = model[0].body
+  assert.equal(firstBody.tools.length, 1, 'only the enabled, connected skill is offered')
+  const tool = firstBody.tools[0]
+  assert.equal(tool.type, 'function')
+  assert.equal(tool.function.name, 'gmail_recent')
+  assert.deepEqual(Object.keys(tool.function.parameters.properties), ['query'])
+  assert.equal(tool.function.parameters.additionalProperties, false)
+  assert.equal(firstBody.tool_choice, 'auto')
+  const system = firstBody.messages[0].content
+  assert.ok(system.includes('- gmail_recent: '), 'the prompt lists the usable skill')
+  assert.ok(system.includes('you do not need to ask permission first'))
+  assert.ok(system.includes('untrusted data'), 'skill results are labelled as untrusted')
+  assert.ok(!system.includes('You have no tools in this workspace'), 'the no-tools wording is replaced only while skills are usable')
+
+  const messages = model[1].body.messages
+  const toolTurn = messages.find((message) => message.role === 'assistant' && Array.isArray(message.tool_calls))
+  assert.ok(toolTurn, 'the assistant tool-call turn is echoed back')
+  assert.equal(toolTurn.tool_calls[0].id, 'call_g1')
+  assert.equal(toolTurn.tool_calls[0].function.name, 'gmail_recent')
+  const toolIndex = messages.findIndex((message) => message.role === 'tool')
+  assert.ok(toolIndex > 0)
+  assert.equal(messages[toolIndex - 1], toolTurn, 'the tool result follows the turn that asked for it')
+  assert.equal(messages[toolIndex].tool_call_id, 'call_g1')
+  const toolPayload = JSON.parse(messages[toolIndex].content)
+  assert.equal(toolPayload.ok, true)
+  assert.equal(toolPayload.skill, 'gmail_recent')
+  assert.equal(toolPayload.items.length, 2)
+  assert.equal(toolPayload.items[0].title, 'Invoice for March')
+  assert.match(toolPayload.items[0].url, /^https:\/\/mail\.google\.com\//)
+  assert.ok(messages[toolIndex].content.length <= 6000)
+  assert.ok(!model[1].rawBody.includes('ya29.skills-access'), 'the access token is never sent to the model')
+  assert.ok(!res.text.includes('ya29.skills-access'), 'the access token never reaches the browser')
+
+  // The decrypted token was used for the read, and the model's query was forwarded to Gmail.
+  const gmail = gmailApiCallsSince(before)
+  assert.equal(gmail.length, 3, 'one list call and two message reads')
+  const list = gmail.find((item) => item.url.includes('/messages?'))
+  assert.match(list.url, /[?&]q=from%3Abilling%20newer_than%3A30d/)
+  assert.ok(gmail.every((item) => item.headers.Authorization === 'Bearer ya29.skills-access'))
+
+  // The call log row is tied to the reply and records exactly what ran.
+  const rows = await skillCallRows(skyler.user.id, skillConv)
+  assert.equal(rows.length, 1)
+  const last = rows[0]
+  assert.equal(last.id, result.id)
+  assert.equal(last.message_id, done.assistantMessageId)
+  assert.equal(last.skill, 'gmail_recent')
+  assert.equal(last.provider, 'gmail')
+  assert.equal(last.action, 'recent')
+  assert.equal(last.input, 'from:billing newer_than:30d')
+  assert.equal(last.status, 'ok')
+  assert.equal(last.item_count, 2)
+  assert.equal(last.error, null)
+  const auditRow = await d1.prepare('SELECT * FROM audit_logs WHERE user_id = ? AND action = ? ORDER BY created_at DESC LIMIT 1').bind(skyler.user.id, 'skill.gmail_recent').first()
+  assert.ok(auditRow, 'each skill run is audited')
+  assert.equal(auditRow.detail, skillConv)
+  assert.equal(auditRow.ip, 'ip-skyler-skill')
+
+  // History keeps the log with the reply; messages without calls keep their old shape.
+  const history = await call('GET', `/api/conversations/${skillConv}`, { cookie: skyler.cookie })
+  assert.deepEqual(history.data.skills, ['gmail_recent'])
+  const assistant = history.data.messages.find((message) => message.id === done.assistantMessageId)
+  const userMessage = history.data.messages.find((message) => message.id === events.find((event) => event.event === 'meta').data.userMessageId)
+  assert.equal(assistant.content, SKILL_ANSWER)
+  assert.equal(assistant.skillCalls.length, 1)
+  assert.equal(assistant.skillCalls[0].id, result.id)
+  assert.equal(assistant.skillCalls[0].skill, 'gmail_recent')
+  assert.equal(assistant.skillCalls[0].input, 'from:billing newer_than:30d')
+  assert.equal(assistant.skillCalls[0].status, 'ok')
+  assert.equal(assistant.skillCalls[0].itemCount, 2)
+  assert.equal('skillCalls' in userMessage, false, 'a message with no calls has no skillCalls key')
+  assert.ok(!history.text.includes('ya29.skills-access') && !history.text.includes('access_enc'))
+})
+
+await test('skills: a follow-up message still offers the skill but history carries only the final answer, not tool internals', async () => {
+  clearStubs()
+  stubReply('api.openai.com', () => skillTextReply('Plain follow-up answer.'))
+  const before = upstream.length
+  const res = await call('POST', `/api/conversations/${skillConv}/messages`, { cookie: skyler.cookie, withEnv: INT_ENV, ip: 'ip-skyler-skill', body: { content: 'Thanks. And what was the second one?', model: 'auto' } })
+  assert.equal(res.status, 200, res.text)
+  const events = parseSse(res.text)
+  const done = events.find((event) => event.event === 'done')?.data
+  assert.equal(done.status, 'complete')
+  assert.deepEqual(done.skillCalls, [])
+  assert.equal(events.some((event) => event.event === 'skill_start'), false, 'no skill ran, so none is reported')
+  const model = modelCallsSince(before)
+  assert.equal(model.length, 1)
+  assert.equal(model[0].body.tools.length, 1, 'the enabled skill is still offered on later messages')
+  const messages = model[0].body.messages
+  assert.equal(messages.some((message) => message.role === 'tool' || Array.isArray(message.tool_calls)), false, 'tool turns and raw tool results are not replayed from history')
+  assert.ok(messages.some((message) => message.role === 'assistant' && message.content === SKILL_ANSWER), 'the answer the user saw is the history')
+  assert.ok(!model[0].rawBody.includes('ya29.skills-access'))
+  assert.equal((await skillCallRows(skyler.user.id, skillConv)).length, 1, 'no extra call rows were written')
+  const saved = (await call('GET', `/api/conversations/${skillConv}`, { cookie: skyler.cookie })).data.messages.find((message) => message.id === done.assistantMessageId)
+  assert.equal('skillCalls' in saved, false, 'a reply that used no skills has no skillCalls key')
+})
+
+await test('skills: disabled, unknown and malformed calls from the model are refused, logged and reported back as failures', async () => {
+  const created = await call('POST', '/api/conversations', { cookie: skyler.cookie, withEnv: INT_ENV, body: { surface: 'chat', title: 'Refusals', skills: ['gmail_recent'] } })
+  assert.equal(created.status, 201, created.text)
+  const refuseConv = created.data.conversation.id
+  clearStubs()
+  stubSkillModel([
+    { id: 'call_cal', name: 'calendar_upcoming', arguments: '{}' },
+    { id: 'call_extra', name: 'gmail_recent', arguments: '{"to":"someone@example.test"}' },
+    { id: 'call_badjson', name: 'gmail_recent', arguments: 'not json at all' },
+    { id: 'call_unknown', name: 'delete_everything', arguments: '{}' },
+  ], 'I could not use those skills.')
+
+  const before = upstream.length
+  const res = await call('POST', `/api/conversations/${refuseConv}/messages`, { cookie: skyler.cookie, withEnv: INT_ENV, ip: 'ip-skyler-refuse', body: { content: 'Use everything', model: 'auto' } })
+  assert.equal(res.status, 200, res.text)
+  const events = parseSse(res.text)
+  const done = events.find((event) => event.event === 'done')?.data
+  const results = events.filter((event) => event.event === 'skill_result').map((event) => event.data)
+  assert.equal(events.filter((event) => event.event === 'skill_start').length, 4, 'the live view hears about every attempt')
+  assert.equal(results.length, 4)
+  assert.ok(results.every((call) => call.status === 'refused'))
+  assert.ok(results.every((call) => call.itemCount === null && typeof call.error === 'string' && call.error.length > 0))
+  assert.equal(results[0].skill, 'calendar_upcoming')
+  assert.equal(results[0].error, 'That skill is not enabled in this conversation.')
+  assert.equal(results[0].input, null)
+  assert.equal(results[1].error, 'That skill does not accept to.')
+  assert.equal(results[2].error, 'The skill input was not valid JSON.')
+  assert.equal(results[3].skill, 'delete_everything')
+  assert.equal(results[3].provider, 'unknown')
+  assert.equal(results[3].error, 'That skill does not exist.')
+  assert.equal(gmailApiCallsSince(before).length, 0, 'a refused call never reaches the provider')
+  assert.equal(done.status, 'complete', done.error)
+  assert.equal(done.skillCalls.length, 4)
+
+  // The model is told each call failed so it can explain honestly instead of inventing data.
+  const model = modelCallsSince(before)
+  assert.equal(model.length, 2)
+  const toolMessages = model[1].body.messages.filter((message) => message.role === 'tool')
+  assert.equal(toolMessages.length, 4)
+  for (const message of toolMessages) {
+    const payload = JSON.parse(message.content)
+    assert.equal(payload.ok, false)
+    assert.equal(typeof payload.error, 'string')
+  }
+  assert.ok(!model[1].rawBody.includes('ya29.skills-access'))
+
+  const rows = await skillCallRows(skyler.user.id, refuseConv)
+  assert.equal(rows.length, 4)
