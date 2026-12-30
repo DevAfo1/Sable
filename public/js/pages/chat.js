@@ -8,6 +8,8 @@ import { navigate } from '../router.js'
 import { attachSwipe, haptic, prefersReducedMotion } from '../gestures.js'
 import { createWorkbench, enhanceCodeBlocks } from '../workbench.js'
 import { createWorkspace } from '../workspace.js'
+import { openExportDialog, transcriptDocument } from '../export-dialog.js'
+import { buildDocument } from '../doc-export.js'
 
 const ATTACHMENT_EXTENSIONS = new Set([
   'txt', 'md', 'markdown', 'csv', 'json', 'log', 'yml', 'yaml', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'rb', 'go',
@@ -247,6 +249,7 @@ export async function chatPage({ surface, id }) {
   let bannerText = null
   let titleNode = null
   let workbench = null
+  let workspace = null
   let frame = 0
   let assistantDraft = null
   let chatScroll = null
@@ -529,6 +532,40 @@ export async function chatPage({ surface, id }) {
     }
   }
 
+  async function exportTranscript() {
+    if (!conversation) return
+    closeMenus()
+    try {
+      const data = await api(`/api/conversations/${conversation.id}/transcript`)
+      openExportDialog({
+        kind: 'transcript',
+        doc: transcriptDocument(data),
+        intro: 'Every message in this conversation is included with its author and time. The file is built in your browser and saved straight to your device — nothing is uploaded.',
+      })
+    } catch (error) {
+      toast(error.message || 'Could not prepare the transcript.', 'error')
+    }
+  }
+
+  function exportReply(message) {
+    closeAllPanels()
+    if (!message?.content?.trim()) { toast('This reply has no text to export.', 'info'); return }
+    try {
+      const doc = buildDocument({
+        title: conversation?.title || 'Sable reply',
+        subtitle: `${meta.assistant ? `Reply from ${meta.assistant}` : 'Reply'} · Sable`,
+        markdown: message.content,
+      })
+      openExportDialog({
+        kind: 'reply',
+        doc,
+        intro: 'This reply is turned into a document in your browser and saved straight to your device. Nothing is uploaded.',
+      })
+    } catch (error) {
+      toast(error.message || 'Could not prepare this reply for export.', 'error')
+    }
+  }
+
   function renderConversationMenu() {
     const menu = document.getElementById('conversation-menu')
     if (!menu || !conversation) return
@@ -536,6 +573,7 @@ export async function chatPage({ surface, id }) {
       h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: togglePinned }, icon('pin', 16), h('span', { class: 'grow' }, conversation.pinned ? 'Unpin conversation' : 'Pin conversation')),
       h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: toggleArchived }, icon('archive', 16), h('span', { class: 'grow' }, conversation.archived ? 'Unarchive conversation' : 'Archive conversation')),
       h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: copyTranscript }, icon('copy', 16), h('span', { class: 'grow' }, 'Copy full transcript')),
+      h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: exportTranscript }, icon('download', 16), h('span', { class: 'grow' }, 'Export transcript…')),
       h('div', { class: 'menu-sep' }),
       h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: renameConversation }, icon('pencil', 16), h('span', { class: 'grow' }, 'Rename')),
       h('button', { type: 'button', class: 'menu-item danger', role: 'menuitem', onClick: deleteConversation }, icon('trash', 16), h('span', { class: 'grow' }, 'Delete conversation')),
@@ -606,6 +644,9 @@ export async function chatPage({ surface, id }) {
     const row = h('div', { class: 'msg-actions' })
     if (message.content) {
       row.appendChild(h('button', { type: 'button', class: 'btn btn-ghost', onClick: () => copyText(message.content, 'Reply copied.') }, icon('copy', 14), 'Copy'))
+      if (message.role !== 'user') {
+        row.appendChild(h('button', { type: 'button', class: 'btn btn-ghost', 'data-action': 'export', onClick: () => exportReply(message) }, icon('download', 14), 'Export'))
+      }
     }
     if (message.status === 'error') {
       row.appendChild(h('span', { class: 'msg-error-note' }, icon('alert', 14), message.meta?.error || 'This reply was interrupted.'))
@@ -957,6 +998,9 @@ export async function chatPage({ surface, id }) {
     ]
     if (message.content) {
       actions.push({ name: 'copy', hint: 'C', iconName: 'copy', label: 'Copy message', run: () => { closeAllPanels(); copyText(message.content, 'Message copied.') } })
+      if (message.role !== 'user') {
+        actions.push({ name: 'export', hint: 'X', iconName: 'download', label: 'Export reply…', run: () => exportReply(message) })
+      }
     }
     actions.push({
       name: 'bookmark', hint: 'B', iconName: message.bookmarked ? 'bookmark-filled' : 'bookmark',
@@ -1125,7 +1169,7 @@ export async function chatPage({ surface, id }) {
       if (event.metaKey || event.ctrlKey || event.altKey) return
       if (messageActions(message).length) {
         const key = event.key.toLowerCase()
-        const byKey = { r: 'reference', c: 'copy', b: 'bookmark', t: 'tags', e: 'edit' }
+        const byKey = { r: 'reference', c: 'copy', x: 'export', b: 'bookmark', t: 'tags', e: 'edit' }
         const wanted = byKey[key]
         if (wanted) {
           const action = messageActions(message).find((entry) => entry.name === wanted)
@@ -1623,7 +1667,6 @@ export async function chatPage({ surface, id }) {
   // Sable Code only: the workbench (JavaScript editor, in-browser sandbox,
   // diffs). The draft is fetched before the conversation renders so code-block
   // "Diff with scratchpad" buttons and the panel open with the saved text.
-  let workspace = null
   if (surface === 'code') {
     let savedDraft = ''
     try {

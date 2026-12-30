@@ -15,7 +15,11 @@ export function createWorkspace() {
   const saveBtn = h('button', { type: 'button', class: 'btn btn-primary btn-sm' }, 'Save file')
   const runCmd = h('input', { type: 'text', value: 'node index.js', class: 'workspace-runcmd' })
   const runBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, 'Run')
+  const buildBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, 'Build')
+  const testBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, 'Test')
+  const previewBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, 'Preview')
   const output = h('pre', { class: 'workspace-output' }, '')
+  const previewFrame = h('iframe', { class: 'workspace-preview', sandbox: 'allow-scripts allow-forms allow-modals', title: 'Project preview' })
 
   let projects = []
   let currentProject = null
@@ -26,7 +30,7 @@ export function createWorkspace() {
       const data = await api('/api/code/projects')
       projects = data.projects || []
       renderProjectSelect()
-      if (projects.length && !currentProject) selectProject(projects[0].id)
+      if (projects.length && !currentProject) await selectProject(projects[0].id)
       status.textContent = projects.length ? 'Ready' : 'No projects yet'
     } catch (err) {
       status.textContent = err?.message || 'Could not load projects'
@@ -124,12 +128,18 @@ export function createWorkspace() {
     }
   }
 
-  async function runCode() {
+  async function runWithTask(task, command) {
     if (!currentProject) { toast('Select a project first', 'error'); return }
-    output.textContent = 'Running…'
+    output.textContent = `${task}…`
     try {
-      const data = await api('/api/code/run', { method: 'POST', body: { projectId: currentProject.id, command: runCmd.value } })
-      output.textContent = (data.stdout || '') + (data.stderr ? `\n[stderr]\n${data.stderr}` : '') + `\n[exit ${data.exitCode}]`
+      const data = await api('/api/code/run', { method: 'POST', body: { projectId: currentProject.id, command, task } })
+      let text = ''
+      if (data.buildOutput) text += `[build]\n${data.buildOutput}\n`
+      if (data.testOutput) text += `[tests]\n${data.testOutput}\n`
+      if (data.stdout) text += `[stdout]\n${data.stdout}\n`
+      if (data.stderr) text += `[stderr]\n${data.stderr}\n`
+      text += `[exit ${data.exitCode}] (${data.durationMs} ms)`
+      output.textContent = text
     } catch (err) {
       const extra = err?.data
       if (extra?.code === 'not_configured') {
@@ -140,11 +150,28 @@ export function createWorkspace() {
     }
   }
 
+  async function runCode() { await runWithTask('run', runCmd.value) }
+  async function buildCode() { await runWithTask('build', runCmd.value || 'npm run build') }
+  async function testCode() { await runWithTask('test', runCmd.value || 'npm test') }
+
+  async function previewProject() {
+    if (!currentProject) { toast('Select a project first', 'error'); return }
+    try {
+      const data = await api(`/api/code/projects/${encodeURIComponent(currentProject.id)}/preview`)
+      previewFrame.srcdoc = data.html
+    } catch (err) {
+      toast(err?.message || 'Could not build preview', 'error')
+    }
+  }
+
   projectSelect.addEventListener('change', (e) => selectProject(e.target.value))
   newProjectBtn.addEventListener('click', createProject)
   newFileBtn.addEventListener('click', addFile)
   saveBtn.addEventListener('click', saveFile)
   runBtn.addEventListener('click', runCode)
+  buildBtn.addEventListener('click', buildCode)
+  testBtn.addEventListener('click', testCode)
+  previewBtn.addEventListener('click', previewProject)
 
   root.append(
     h('div', { class: 'workspace-head' },
@@ -167,8 +194,12 @@ export function createWorkspace() {
       saveBtn,
       runCmd,
       runBtn,
+      buildBtn,
+      testBtn,
+      previewBtn,
     ),
     output,
+    previewFrame,
   )
 
   loadProjects()

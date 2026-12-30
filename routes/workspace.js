@@ -37,8 +37,21 @@ async function ownedProject(ctx, id) {
   return { user, project: row }
 }
 
+function assemblePreview(files) {
+  const byPath = new Map(files.map((f) => [f.path, f.content || '']))
+  const html = byPath.get('index.html') || '<!doctype html><html><body><pre>No index.html</pre></body></html>'
+  const css = byPath.get('styles.css') || byPath.get('style.css') || ''
+  const js = byPath.get('app.js') || byPath.get('main.js') || byPath.get('index.js') || ''
+  // Neutralise breakouts.
+  const safeCss = css.replace(/<\/style/gi, '<\\/style')
+  const safeJs = js.replace(/<\/script/gi, '<\\/script')
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `<style>${safeCss}</style>\n<script>${safeJs}</script>\n</head>`)
+  }
+  return `<!doctype html><html><head><style>${safeCss}</style><script>${safeJs}</script></head><body>${html}</body></html>`
+}
+
 export function registerWorkspaceRoutes(router) {
-  // Projects
   router.get('/api/code/projects', async (ctx) => {
     const user = await requireUser(ctx)
     const { results } = await ctx.env.DB.prepare(
@@ -93,7 +106,6 @@ export function registerWorkspaceRoutes(router) {
     return json({ ok: true })
   })
 
-  // Files
   router.post('/api/code/projects/:id/files', async (ctx) => {
     const { user, project } = await ownedProject(ctx, ctx.params.id)
     await enforceRateLimit(ctx.env, `codefile:write:${user.id}`, 300, 600, 'Files were saved too often. Wait a minute, then try again.')
@@ -164,6 +176,15 @@ export function registerWorkspaceRoutes(router) {
     return json({ ok: true })
   })
 
+  // Assembled preview document for a project (used by the sandboxed iframe).
+  router.get('/api/code/projects/:id/preview', async (ctx) => {
+    const { user, project } = await ownedProject(ctx, ctx.params.id)
+    const { results } = await ctx.env.DB.prepare('SELECT path, content FROM code_files WHERE project_id = ? AND user_id = ?')
+      .bind(project.id, user.id).all()
+    const html = assemblePreview(results || [])
+    return json({ html })
+  })
+
   // Execution adapter. Never runs code on this Worker.
   router.post('/api/code/run', async (ctx) => {
     const user = await requireUser(ctx)
@@ -176,7 +197,6 @@ export function registerWorkspaceRoutes(router) {
         code: 'not_configured', missing: ['SANDBOX_URL', 'SANDBOX_TOKEN'].filter((k) => !ctx.env[k]),
       })
     }
-    // Build file payload.
     let files = []
     if (body.projectId) {
       const { project } = await ownedProject(ctx, body.projectId)
@@ -188,13 +208,14 @@ export function registerWorkspaceRoutes(router) {
         .map((f) => ({ path: f.path, content: f.content }))
     }
     const command = typeof body.command === 'string' ? body.command : ''
+    const task = typeof body.task === 'string' ? body.task : 'run'
     const started = Date.now()
     let response
     try {
       response = await fetch(new URL('/run', sandboxUrl).toString(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sandboxToken}` },
-        body: JSON.stringify({ files, command, timeoutMs: 25000 }),
+        body: JSON.stringify({ files, command, task, timeoutMs: 25000 }),
       })
     } catch (error) {
       throw new ApiError(502, 'The sandbox could not be reached.')
@@ -204,12 +225,15 @@ export function registerWorkspaceRoutes(router) {
     if (!response.ok) {
       throw new ApiError(502, data?.error || 'The sandbox refused the run.')
     }
-    await audit(ctx.env, { userId: user.id, action: 'code.run', detail: command.slice(0, 200), ip: clientIp(ctx.request) })
+    await audit(ctx.env, { userId: user.id, action: 'code.run', detail: `${task}: ${command}`.slice(0, 200), ip: clientIp(ctx.request) })
     return json({
       ok: true,
+      task,
       exitCode: data.exitCode ?? 0,
       stdout: String(data.stdout || ''),
       stderr: String(data.stderr || ''),
+      buildOutput: String(data.buildOutput || ''),
+      testOutput: String(data.testOutput || ''),
       durationMs: Date.now() - started,
     })
   })

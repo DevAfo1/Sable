@@ -4,12 +4,15 @@ import { store, clearStore } from './store.js'
 import { h, icon, logo, initials, themeToggleButton, toast, debounce, copyText, openModal, confirmDialog } from './ui.js'
 import { navigate } from './router.js'
 import { attachSwipe, haptic } from './gestures.js'
+import { openExportDialog, transcriptDocument } from './export-dialog.js'
 
 const NAV_ITEMS = [
   { key: 'buffy', label: 'Buffy', href: '/app/buffy', iconName: 'sparkles' },
   { key: 'chat', label: 'Chat', href: '/app/chat', iconName: 'chat' },
   { key: 'code', label: 'Code', href: '/app/code', iconName: 'code' },
   { key: 'sites', label: 'Sites', href: '/app/sites', iconName: 'squares' },
+  { key: 'deployments', label: 'Deployments', href: '/app/deployments', iconName: 'upload' },
+  { key: 'video', label: 'Video', href: '/app/video', iconName: 'video' },
   { key: 'projects', label: 'Projects', href: '/app/projects', iconName: 'folder' },
   { key: 'models', label: 'Models', href: '/app/models', iconName: 'cpu' },
   { key: 'integrations', label: 'Integrations', href: '/app/integrations', iconName: 'layers' },
@@ -128,6 +131,20 @@ async function copyTranscript(conversation, anchor) {
   }
 }
 
+async function exportTranscript(conversation, anchor) {
+  try {
+    const data = await api(`/api/conversations/${encodeURIComponent(conversation.id)}/transcript`)
+    anchor?.focus?.({ preventScroll: true })
+    openExportDialog({
+      kind: 'transcript',
+      doc: transcriptDocument(data),
+      intro: 'Every message in this conversation is included with its author and time. The file is built in your browser and saved straight to your device — nothing is uploaded.',
+    })
+  } catch (error) {
+    toast(error.message || 'Could not prepare the transcript.', 'error')
+  }
+}
+
 // After a menu action closes and the list repaints, keep keyboard focus in the
 // sidebar instead of dropping it onto <body>.
 function restoreRowFocus(container, id) {
@@ -206,6 +223,7 @@ function openRowMenu(conversation, container, anchor, x = null, y = null) {
     h('div', { class: 'menu-sep' }),
     item('pencil', 'Rename', paused(() => renameConversation(conversation, container))),
     item('copy', 'Copy full transcript', paused(() => copyTranscript(conversation, anchor))),
+    item('download', 'Export transcript…', paused(() => exportTranscript(conversation, anchor))),
     h('div', { class: 'menu-sep' }),
     item('trash', 'Delete conversation', paused(() => deleteConversation(conversation, container)), true),
     h('p', { class: 'ctx-foot' }, 'Esc to close · ↑↓ to move'),

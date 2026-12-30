@@ -16,6 +16,8 @@ import { modelsPage } from './pages/models.js'
 import { integrationsPage } from './pages/integrations.js'
 import { settingsPage } from './pages/settings.js'
 import { sitesPage, siteBuilderPage } from './pages/sites.js'
+import { deploymentsPage } from './pages/deployments.js'
+import { videoPage } from './pages/video.js'
 
 const DEFAULT_TITLE = 'Sable — One quiet workspace for thinking and building with AI'
 const DEFAULT_DESCRIPTION = 'Sable is a private, model-agnostic AI workspace. Bring your own provider, keep your conversations and projects in one calm place.'
@@ -139,6 +141,20 @@ const routes = [
     title: 'Site builder · Sable',
     description: 'Edit a site’s HTML, CSS and JavaScript beside a sandboxed preview, then save or publish it.',
     render: (match) => siteBuilderPage({ id: safeDecode(match[1]) }),
+  },
+  {
+    pattern: /^\/app\/deployments\/?$/,
+    private: true,
+    title: 'Deployments · Sable',
+    description: 'Every export of a Sable site to your own public GitHub repository, with a link to each commit.',
+    render: () => deploymentsPage(),
+  },
+  {
+    pattern: /^\/app\/video\/?$/,
+    private: true,
+    title: 'Video · Sable',
+    description: 'Generate short text-to-video clips on a self-hosted ComfyUI server with free, open-source Wan models.',
+    render: () => videoPage(),
   },
   {
     pattern: /^\/app\/projects\/?$/,

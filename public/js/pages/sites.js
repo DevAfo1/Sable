@@ -121,7 +121,7 @@ export async function sitesPage() {
       : ''
     const ok = await confirmDialog({
       title: `Delete “${site.name}”?`,
-      message: `The site and all three files will be deleted permanently. This cannot be undone.${publishedNote}`,
+      message: `The site and all three files will be deleted permanently. This cannot be undone.${publishedNote} Its export history is removed from Sable too; commits already pushed to GitHub stay in your repository.`,
       confirmLabel: 'Delete site',
       danger: true,
     })
@@ -244,8 +244,23 @@ export async function siteBuilderPage({ id }) {
     return workspaceShell({ active: 'sites', title: 'Site builder', children: page })
   }
 
+  // The last export of this site, if any, so the builder can show it straight
+  // away. A failure here only means the export row starts out hidden.
+  const lastDeployment = await api('/api/deployments')
+    .then((data) => (Array.isArray(data?.deployments) ? data.deployments.find((item) => item?.siteId === id) || null : null))
+    .catch(() => null)
+
   const builder = createSiteBuilder({
     site,
+    lastDeployment,
+    listRepos: async () => {
+      const data = await api('/api/repos')
+      return Array.isArray(data?.repositories) ? data.repositories : []
+    },
+    onDeploy: async ({ repo, path }) => {
+      const data = await api(`/api/sites/${encodeURIComponent(id)}/deploy`, { method: 'POST', body: { repo, path } })
+      return data.deployment
+    },
     onSave: async (payload) => {
       const data = await api(`/api/sites/${encodeURIComponent(id)}`, { method: 'PUT', body: payload })
       return data.site
@@ -281,7 +296,7 @@ export async function siteBuilderPage({ id }) {
       h('div', { class: 'page-head' },
         h('div', null,
           heading,
-          h('p', null, 'Edit the three files on the left, preview the saved draft on the right, then publish it at a public link. Saving never changes a live page until you press Publish.'),
+          h('p', null, 'Edit the three files on the left, preview the saved draft on the right, then publish it at a public link or export it to a public GitHub repository. Saving never changes a live page until you press Publish.'),
         ),
       ),
       builder.el,

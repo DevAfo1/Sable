@@ -2,8 +2,10 @@
 //
 // These three read-only routes use the signed-in person's stored GitHub OAuth
 // token to list their public repositories, list one folder, or read one text
-// file. Nothing is written to GitHub, file contents are never returned by any
-// other route, and the token never leaves the server.
+// file. Nothing is written to GitHub here, file contents are never returned by
+// any other route, and the token never leaves the server. The token guard and
+// error mapping are exported so the site export route (routes/sites.js) can
+// reuse them for its one write path (lib/github-deploy.js).
 import { ApiError, clientIp, json } from '../lib/http.js'
 import { audit, enforceRateLimit } from '../lib/db.js'
 import { requireUser } from '../lib/security.js'
@@ -30,20 +32,23 @@ const ERROR_MAP = {
   is_directory: [400, 'is_directory'],
   not_a_directory: [400, 'not_a_directory'],
   unsupported: [415, 'unsupported'],
+  conflict: [409, 'conflict'],
 }
 
-function mapError(error) {
+/** Turn a GitHub helper's IntegrationError into the ApiError the browser sees. */
+export function mapError(error) {
   if (!(error instanceof IntegrationError)) return error
   const [status, code] = ERROR_MAP[error.code] || [502, 'provider_error']
   return new ApiError(status, error.message, { code })
 }
 
 /**
- * Shared guard for the three repository routes: a signed-in person under the
- * repo read rate limit, a configured GitHub integration, and a usable access
- * token (decrypted, and renewed first if it is about to expire).
+ * Shared guard for the repository routes and the site export route: a signed-in
+ * person under the repo read rate limit, a configured GitHub integration, and a
+ * usable access token (decrypted, and renewed first if it is about to expire).
+ * Exported so routes/sites.js can reuse it without duplicating the token logic.
  */
-async function githubAccess(ctx) {
+export async function githubAccess(ctx) {
   const user = await requireUser(ctx)
   await enforceRateLimit(ctx.env, `repo:read:${user.id}`, 120, 600, 'Too many GitHub requests. Wait a few minutes and try again.')
 
@@ -59,7 +64,7 @@ async function githubAccess(ctx) {
   const row = await ctx.env.DB.prepare('SELECT * FROM integrations WHERE user_id = ? AND provider = ?')
     .bind(user.id, GITHUB.key).first()
   if (!row) {
-    throw new ApiError(409, 'Connect GitHub on the Integrations page before browsing repositories.', { code: 'not_connected' })
+    throw new ApiError(409, 'Connect GitHub on the Integrations page first, then try again.', { code: 'not_connected' })
   }
 
   let accessToken
@@ -102,7 +107,7 @@ async function githubAccess(ctx) {
 }
 
 /** Run a GitHub helper and turn its failures into API errors. */
-async function readFromGithub(fn) {
+export async function readFromGithub(fn) {
   try {
     return await fn()
   } catch (error) {
@@ -110,7 +115,7 @@ async function readFromGithub(fn) {
   }
 }
 
-async function recordUse(ctx, user, row, action, detail) {
+export async function recordUse(ctx, user, row, action, detail) {
   const usedAt = Date.now()
   await ctx.env.DB.prepare('UPDATE integrations SET last_used_at = ? WHERE id = ? AND user_id = ?').bind(usedAt, row.id, user.id).run()
   await audit(ctx.env, { userId: user.id, action, detail, ip: clientIp(ctx.request) })

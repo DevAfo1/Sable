@@ -2,7 +2,7 @@
 // preview. All persistence goes through the callbacks passed in by the page
 // (see public/js/pages/sites.js), so this module is also easy to drive in DOM
 // tests with fakes.
-import { h, icon, relativeTime } from './ui.js'
+import { h, icon, openModal, relativeTime, toast } from './ui.js'
 
 const FILES = [
   { key: 'html', label: 'index.html', name: 'HTML', hint: 'The body of the page. Styles and scripts are added around it automatically.' },
@@ -35,6 +35,45 @@ function sameContent(a, b) {
   return a.name === b.name && a.html === b.html && a.css === b.css && a.js === b.js
 }
 
+const PATH_SEGMENT_RE = /^[^\\\u0000-\u001f\u007f]{1,100}$/
+
+/**
+ * Whether a folder path for the GitHub export is acceptable. Returns an empty
+ * string when it is fine (an empty path means the repository root), otherwise
+ * a plain sentence for the dialog. Mirrors the server's validRepoPath checks.
+ */
+export function deployPathProblem(value) {
+  const path = String(value ?? '').trim()
+  if (!path) return ''
+  if (path.length > 200) return 'Keep the folder path to 200 characters or fewer.'
+  if (path.startsWith('/') || path.endsWith('/')) return 'Do not start or end the folder path with a slash.'
+  for (const part of path.split('/')) {
+    if (!part) return 'Use single slashes between folder names.'
+    if (part === '.' || part === '..') return 'Folder names cannot be “.” or “..”.'
+    if (!PATH_SEGMENT_RE.test(part)) return 'Folder names cannot contain backslashes or control characters, and each can be at most 100 characters.'
+  }
+  return ''
+}
+
+function cleanDeployment(value) {
+  if (!value || typeof value !== 'object') return null
+  if (typeof value.fullName !== 'string' || typeof value.commitUrl !== 'string') return null
+  const [owner = '', repo = ''] = value.fullName.split('/')
+  return {
+    id: typeof value.id === 'string' ? value.id : '',
+    siteId: typeof value.siteId === 'string' ? value.siteId : '',
+    siteName: typeof value.siteName === 'string' ? value.siteName : '',
+    repoOwner: owner,
+    repoName: repo,
+    fullName: value.fullName,
+    branch: typeof value.branch === 'string' ? value.branch : '',
+    path: typeof value.path === 'string' ? value.path : '',
+    commitSha: typeof value.commitSha === 'string' ? value.commitSha : '',
+    commitUrl: value.commitUrl,
+    createdAt: Number.isFinite(value.createdAt) ? value.createdAt : 0,
+  }
+}
+
 export function createSiteBuilder({
   site,
   onSave,
@@ -42,6 +81,9 @@ export function createSiteBuilder({
   onUnpublish,
   autoSaveMs = 1200,
   askUnpublish = null,
+  listRepos = null,
+  onDeploy = null,
+  lastDeployment = null,
 }) {
   let saved = normalize(site)
   let draft = { ...saved }
@@ -52,6 +94,8 @@ export function createSiteBuilder({
   let busy = null
   let destroyed = false
   let previewCount = 0
+  let deployment = cleanDeployment(lastDeployment)
+  let exportSeq = 0
 
   /* ------------------------------ Elements ------------------------------- */
 
@@ -64,6 +108,11 @@ export function createSiteBuilder({
   const previewBtn = h('button', { id: 'sb-preview-btn', type: 'button', class: 'btn btn-secondary btn-sm' }, icon('eye', 15), 'Preview')
   const publishBtn = h('button', { id: 'sb-publish-btn', type: 'button', class: 'btn btn-primary btn-sm' }, icon('arrowup', 15), h('span', { class: 'sb-publish-label' }, 'Publish'))
   const unpublishBtn = h('button', { id: 'sb-unpublish-btn', type: 'button', class: 'btn btn-ghost btn-sm' }, 'Unpublish')
+  // Export is only offered when the page passes an onDeploy callback; without
+  // one (older callers, DOM tests that do not exercise GitHub) no button shows.
+  const exportBtn = onDeploy
+    ? h('button', { id: 'sb-export-btn', type: 'button', class: 'btn btn-secondary btn-sm', title: 'Push this site to a public GitHub repository as one commit' }, icon('upload', 15), 'Export to GitHub')
+    : null
   const errorEl = h('div', { id: 'sb-error', class: 'form-error sb-error', role: 'alert', hidden: true })
 
   const hintEl = h('p', { id: 'sb-hint', class: 'sb-hint' })
@@ -101,6 +150,7 @@ export function createSiteBuilder({
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals')
 
   const liveRow = h('div', { id: 'sb-live', class: 'sb-live', 'aria-live': 'polite' })
+  const exportRow = h('div', { id: 'sb-export', class: 'sb-export', 'aria-live': 'polite', hidden: true })
 
   const el = h('div', { class: 'site-builder', 'data-site-id': saved.id },
     h('div', { class: 'sb-bar' },
@@ -109,10 +159,11 @@ export function createSiteBuilder({
         nameInput,
         statusEl,
       ),
-      h('div', { class: 'sb-actions' }, saveBtn, previewBtn, publishBtn, unpublishBtn),
+      h('div', { class: 'sb-actions' }, saveBtn, previewBtn, exportBtn, publishBtn, unpublishBtn),
     ),
     errorEl,
     liveRow,
+    exportRow,
     h('div', { class: 'sb-grid' },
       h('section', { class: 'sb-pane sb-editor-pane', 'aria-label': 'Code editor' },
         h('div', { class: 'sb-pane-head' }, tablist, countEl),
@@ -169,7 +220,30 @@ export function createSiteBuilder({
     syncEditor()
   }
 
+  function renderExport() {
+    if (!exportRow) return
+    if (!deployment) {
+      exportRow.hidden = true
+      exportRow.replaceChildren()
+      return
+    }
+    exportRow.hidden = false
+    const folder = deployment.path ? `/${deployment.path}` : ''
+    const parts = [
+      h('span', { class: 'sb-live-badge is-exported' }, icon('upload', 13), 'Exported'),
+      h('a', {
+        href: deployment.commitUrl, target: '_blank', rel: 'noopener noreferrer', class: 'sb-live-link', id: 'sb-export-link',
+      }, `${deployment.fullName}${folder}`, icon('arrow-up-right', 13)),
+      h('span', { class: 'sb-live-note' }, `${deployment.branch || 'default branch'} @ ${deployment.commitSha.slice(0, 7) || 'commit'} · ${deployment.createdAt ? relativeTime(deployment.createdAt) : 'just now'}`),
+    ]
+    if (saved.updatedAt && deployment.createdAt && saved.updatedAt > deployment.createdAt) {
+      parts.push(h('span', { class: 'sb-live-pending' }, 'Changes were saved after this export. Export again to push them.'))
+    }
+    exportRow.replaceChildren(...parts)
+  }
+
   function renderLive() {
+    renderExport()
     const published = saved.status === 'published' && saved.url
     unpublishBtn.hidden = !published
     publishBtn.replaceChildren(
@@ -343,6 +417,183 @@ export function createSiteBuilder({
     }
   }
 
+  /* ---------------------------- GitHub export ---------------------------- */
+
+  /**
+   * Export dialog: pick one of the person's public GitHub repositories and an
+   * optional folder, confirm, and the page pushes the saved draft as one commit
+   * through onDeploy({ repo, path }). The dialog loads the repository list
+   * fresh each time it opens, so a repository created a minute ago shows up.
+   */
+  function openExportDialog() {
+    if (destroyed || !onDeploy || busy) return null
+    exportSeq += 1
+    const seq = exportSeq
+    let repoList = []
+    let loading = true
+    let submitting = false
+
+    const repoSelect = h('select', { id: 'sb-export-repo', class: 'input', disabled: true })
+    const pathInput = h('input', {
+      id: 'sb-export-path', class: 'input', type: 'text', maxlength: '200', autocomplete: 'off',
+      spellcheck: 'false', placeholder: 'e.g. my-site', value: deployment?.path || '',
+    })
+    const dialogError = h('div', { id: 'sb-export-error', class: 'form-error', role: 'alert', hidden: true })
+    const summary = h('p', { id: 'sb-export-summary', class: 'hint sb-export-summary' })
+    const cancelBtn = h('button', { type: 'button', class: 'btn btn-secondary', id: 'sb-export-cancel' }, 'Cancel')
+    const submitBtn = h('button', { type: 'submit', id: 'sb-export-submit', class: 'btn btn-primary', disabled: true },
+      icon('upload', 16), h('span', { class: 'sb-export-submit-label' }, 'Push to GitHub'))
+    let modal = null
+
+    function showDialogError(message) {
+      dialogError.replaceChildren(icon('alert', 16), h('span', null, message))
+      dialogError.hidden = false
+    }
+
+    function hideDialogError() {
+      dialogError.hidden = true
+      dialogError.replaceChildren()
+    }
+
+    function locked(now) {
+      cancelBtn.disabled = now
+      submitBtn.disabled = now || loading || !repoSelect.value
+    }
+
+    function syncSummary() {
+      const repo = repoSelect.value
+      const path = pathInput.value.trim()
+      if (loading) {
+        summary.textContent = 'Loading your public GitHub repositories…'
+        return
+      }
+      if (!repo) {
+        summary.textContent = 'Pick a public repository to export to.'
+        return
+      }
+      const folder = path ? `/${path}` : ''
+      summary.textContent = `Sable will add one commit to ${repo}${folder} on its default branch with index.html, styles.css and app.js.`
+    }
+
+    async function loadRepos() {
+      loading = true
+      repoList = []
+      repoSelect.disabled = true
+      repoSelect.replaceChildren(h('option', { value: '' }, 'Loading repositories…'))
+      locked(true)
+      syncSummary()
+      try {
+        const list = await listRepos()
+        if (destroyed || seq !== exportSeq || !modal?.root.isConnected) return
+        repoList = Array.isArray(list)
+          ? list.filter((item) => item && typeof item.fullName === 'string' && /^[^/\s]+\/[^/\s]+$/.test(item.fullName))
+          : []
+        loading = false
+        if (!repoList.length) {
+          repoSelect.replaceChildren(h('option', { value: '' }, 'No public repositories'))
+          showDialogError('No public repositories found on your GitHub account. Create a public repository on GitHub, then open this dialog again.')
+          // Cancel must stay usable even though there is nothing to push to.
+          locked(false)
+          syncSummary()
+          return
+        }
+        repoSelect.replaceChildren(...repoList.map((item) => h('option', { value: item.fullName }, item.fullName)))
+        // Default to the repository last exported to, when it is still in the list.
+        const previous = deployment && repoList.find((item) => item.fullName === deployment.fullName)
+        repoSelect.value = previous ? previous.fullName : repoList[0].fullName
+        repoSelect.disabled = false
+        locked(false)
+        syncSummary()
+      } catch (error) {
+        if (destroyed || seq !== exportSeq || !modal?.root.isConnected) return
+        loading = false
+        repoSelect.replaceChildren(h('option', { value: '' }, 'Repositories could not be loaded'))
+        showDialogError(error?.message || 'GitHub repositories could not be loaded. Try again in a moment.')
+        locked(false)
+        syncSummary()
+      }
+    }
+
+    async function submit() {
+      if (submitting || loading) return
+      const repo = repoSelect.value
+      if (!repo) {
+        showDialogError('Pick a public repository first.')
+        return
+      }
+      const path = pathInput.value.trim()
+      const problem = deployPathProblem(path)
+      if (problem) {
+        showDialogError(problem)
+        pathInput.focus()
+        return
+      }
+      hideDialogError()
+      submitting = true
+      locked(true)
+      submitBtn.replaceChildren(h('span', { class: 'sb-export-submit-label' }, 'Exporting…'))
+      let keepOpen = false
+      try {
+        // Push what is saved: save pending edits first so the commit matches the editor.
+        const savedOk = await save()
+        if (!savedOk) {
+          keepOpen = true
+          showDialogError('The site could not be saved, so nothing was exported. Fix the save error and try again.')
+          return
+        }
+        if (destroyed || seq !== exportSeq) return
+        busy = 'export'
+        const result = cleanDeployment(await onDeploy({ repo, path }))
+        if (!result) {
+          keepOpen = true
+          showDialogError('GitHub accepted the push, but Sable could not read the reply. Check the repository on GitHub before trying again.')
+          return
+        }
+        deployment = result
+        renderExport()
+        modal?.close()
+        toast(`Exported to ${result.fullName}${result.path ? `/${result.path}` : ''}.`, 'success')
+      } catch (error) {
+        keepOpen = true
+        showDialogError(error?.message || 'The site could not be exported. Try again in a moment.')
+      } finally {
+        busy = null
+        if (keepOpen && !destroyed && seq === exportSeq && modal?.root.isConnected) {
+          submitting = false
+          submitBtn.replaceChildren(icon('upload', 16), h('span', { class: 'sb-export-submit-label' }, 'Push to GitHub'))
+          locked(false)
+        }
+      }
+    }
+
+    const form = h('form', { class: 'sb-export-form', novalidate: true, onSubmit: (event) => { event.preventDefault(); submit() } },
+      dialogError,
+      h('div', { class: 'field' },
+        h('label', { for: 'sb-export-repo' }, 'Public repository'),
+        repoSelect,
+        h('p', { class: 'hint' }, 'Your public GitHub repositories. Sable never creates a repository or writes to a private one.'),
+      ),
+      h('div', { class: 'field' },
+        h('label', { for: 'sb-export-path' }, 'Folder (optional)'),
+        pathInput,
+        h('p', { class: 'hint' }, 'Leave empty to export to the repository root, or use folder names separated by single slashes.'),
+      ),
+      summary,
+      h('div', { class: 'sb-export-warning' },
+        icon('alert', 15),
+        h('span', null, 'This adds one commit to the default branch and replaces any index.html, styles.css and app.js already in that folder. It does not turn on GitHub Pages or any other hosting. Sable never deletes or rolls back commits afterwards.'),
+      ),
+      h('div', { class: 'sb-export-actions' }, cancelBtn, submitBtn),
+    )
+
+    modal = openModal({ title: 'Export to GitHub', content: form })
+    cancelBtn.addEventListener('click', () => modal.close())
+    repoSelect.addEventListener('change', () => { hideDialogError(); locked(false); syncSummary() })
+    pathInput.addEventListener('input', () => { hideDialogError(); syncSummary() })
+    loadRepos()
+    return modal
+  }
+
   /* -------------------------------- Events ------------------------------- */
 
   nameInput.addEventListener('input', () => {
@@ -364,6 +615,7 @@ export function createSiteBuilder({
   previewBtn.addEventListener('click', () => { preview() })
   publishBtn.addEventListener('click', () => { publish() })
   unpublishBtn.addEventListener('click', () => { unpublish() })
+  if (exportBtn) exportBtn.addEventListener('click', () => { openExportDialog() })
 
   // A preview iframe that finishes loading simply confirms it is current.
   frame.addEventListener('load', () => {
@@ -396,11 +648,14 @@ export function createSiteBuilder({
     elements: {
       name: nameInput, status: statusEl, save: saveBtn, preview: previewBtn, publish: publishBtn,
       unpublish: unpublishBtn, error: errorEl, live: liveRow, tabs, editor, frame, previewState, hint: hintEl,
+      export: exportBtn, exportRow,
     },
     save,
     preview,
     publish,
     unpublish,
+    exportGithub: openExportDialog,
+    getLastDeployment: () => (deployment ? { ...deployment } : null),
     setActive,
     reloadPreview,
     isDirty: () => !sameContent(draft, saved),

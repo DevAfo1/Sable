@@ -10,6 +10,7 @@ import { registerWorkspaceRoutes } from './routes/workspace.js'
 import { registerRepoRoutes } from './routes/repos.js'
 import { registerSiteRoutes, servePublishedSite, serveSitePreview } from './routes/sites.js'
 import { registerSkillRoutes } from './routes/skills.js'
+import { registerVideoRoutes } from './routes/video.js'
 
 const router = new Router()
 registerAuthRoutes(router)
@@ -21,6 +22,7 @@ registerWorkspaceRoutes(router)
 registerRepoRoutes(router)
 registerSiteRoutes(router)
 registerSkillRoutes(router)
+registerVideoRoutes(router)
 
 function unavailable(message) {
   return new Response(message, {

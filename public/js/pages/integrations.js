@@ -134,7 +134,7 @@ function integrationCard(def, onChanged) {
       : h('span', { class: 'badge badge-warn' }, icon('lock', 12), 'Not set up')
 
   const scopeBlock = h('dl', { class: 'integration-scope' },
-    h('div', null, h('dt', null, 'What Sable can read'), h('dd', null, def.scopeNote)),
+    h('div', null, h('dt', null, def.key === 'github' ? 'What Sable can read — and the one write' : 'What Sable can read'), h('dd', null, def.scopeNote)),
     h('div', null, h('dt', null, 'What it cannot do'), h('dd', null, def.cannot)),
   )
 
@@ -219,7 +219,9 @@ function integrationCard(def, onChanged) {
       icon('trash', 15), 'Disconnect')
     parts.push(
       h('div', { class: 'integration-foot' },
-        h('span', { class: 'integration-foot-note' }, 'Read-only. Sable never sends, posts or edits through this connection.'),
+        h('span', { class: 'integration-foot-note' }, def.key === 'github'
+          ? 'Read-only for browsing and skills. The one write is Export to GitHub in the Sites builder: one commit to a public repository you choose. Sable never deletes, force-pushes or changes settings.'
+          : 'Read-only. Sable never sends, posts or edits through this connection.'),
         disconnectButton,
       ),
     )
@@ -308,8 +310,8 @@ export async function integrationsPage() {
       h('div', { class: 'notice notice-accent', role: 'note' },
         icon('shield', 18),
         h('div', null,
-          h('strong', null, 'Read-only, and logged. '),
-          'Sable contacts a provider only when you press Connect or an action button on this page, or when the assistant calls a skill you switched on for the current conversation. Nothing syncs in the background and nothing is sent or posted for you. Access tokens are stored encrypted on the server, never sent to this browser and never given to the model; every skill call is listed on the reply with the input it used and how it ended.',
+          h('strong', null, 'Read-only, and logged — with one exception. '),
+          'Sable contacts a provider only when you press Connect or an action button on this page, when the assistant calls a skill you switched on for the current conversation, or — for GitHub — when you press Export to GitHub in the builder and confirm the dialog: that adds one commit to a public repository you pick and nothing else. Nothing syncs in the background and nothing is sent or posted for you. Access tokens are stored encrypted on the server, never sent to this browser and never given to the model; every skill call is listed on the reply with the input it used and how it ended.',
         ),
       ),
 
@@ -331,7 +333,7 @@ export async function integrationsPage() {
   return workspaceShell({
     active: 'integrations',
     title: 'Integrations',
-    sub: 'Read-only, one action at a time',
+    sub: 'Read-only actions, one at a time — plus one-commit site export on GitHub',
     children: page,
   })
 }

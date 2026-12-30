@@ -718,8 +718,13 @@ await test('security headers cover HTML pages, assets and API responses; unknown
   assert.ok(!csp.includes('unsafe-eval'), 'CSP never allows eval')
   assert.ok(!csp.includes('unsafe-inline'), 'CSP never allows inline scripts or styles')
   assert.ok(!/frame-src[^;]*blob:/.test(csp), 'frames are same-origin only, never blob:')
-  assert.equal(csp.split('blob:').length - 1, 1, 'blob: appears exactly once in the CSP')
-  assert.match(csp, /script-src[^;]*blob:/, 'blob: is allowed for scripts only')
+  // blob: is allowed in exactly two places: draft modules in the workbench
+  // (script-src) and object URLs for video/audio the user picks from their own
+  // device in the clip editor (media-src). Nothing else may load from blob:.
+  assert.equal(csp.split('blob:').length - 1, 2, 'blob: appears in exactly two directives')
+  assert.match(csp, /script-src[^;]*blob:/, 'blob: is allowed for workbench scripts')
+  assert.match(csp, /media-src 'self' blob:;/, 'blob: is allowed for media so the clip editor can play device files')
+  assert.ok(!/connect-src[^;]*blob:/.test(csp), 'fetch/XHR stay same-origin only')
   assert.ok(csp.includes("worker-src 'self'") && !/worker-src[^;]*blob:/.test(csp), 'workers are same-origin only')
 
   const trailing = await worker.fetch(new Request(`${ORIGIN}/docs/`), htmlEnv, { waitUntil() {} })
@@ -2476,6 +2481,396 @@ await test('sites: creating, saving and publishing are rate limited per account'
   assert.equal(ownSave.status, 200, ownSave.text)
 })
 
+/* ---------------------------- Site export to GitHub ------------------------ */
+// The export route is the only write path to GitHub. GitHub itself is stubbed
+// here through stubReply: the stub below answers the Git Data API calls in
+// order and records what Sable sent, so the tests can check the exact commit
+// Sable would make without any network or GitHub account.
+
+const EXPORT_HEAD = 'head1111111111111111111111111111111111111'
+const EXPORT_TREE = 'tree2222222222222222222222222222222222222'
+const EXPORT_NEW_TREE = 'newtree3333333333333333333333333333333333'
+const EXPORT_NEW_COMMIT = 'newcommit4444444444444444444444444444444444'
+
+function stubGithubExport({
+  fullName = 'dana/site-export', branch = 'main', headSha = EXPORT_HEAD, treeSha = EXPORT_TREE,
+  entries = [], privateRepo = false, truncated = false,
+  metaStatus = 0, refStatus = 0, refMessage = 'nope', blobStatus = 0, blobMessage = 'nope',
+  treeStatus = 0, newTreeStatus = 0, commitStatus = 0, patchStatus = 0, patchMessage = 'Reference does not exist',
+} = {}) {
+  const state = { calls: [], blobs: [], tree: null, commit: null, patch: null, headers: [] }
+  const [owner, name] = fullName.split('/')
+  const base = `api.github.com/repos/${owner}/${name}`
+  const ok = (body) => ({ body })
+  const fail = (status, message) => (status ? { status, body: { message } } : null)
+
+  stubReply(`${base}/git/blobs`, ({ init, rawBody }) => {
+    state.calls.push('blob')
+    state.headers.push(init.headers)
+    if (blobStatus) return fail(blobStatus, blobMessage)
+    state.blobs.push(JSON.parse(rawBody))
+    return { status: 201, body: { sha: `blob${state.blobs.length}` } }
+  })
+  stubReply(`${base}/git/trees`, ({ init, rawBody }) => {
+    state.calls.push('tree')
+    state.headers.push(init.headers)
+    if ((init.method || 'GET') !== 'POST') return treeStatus ? fail(treeStatus, 'nope') : ok({ sha: treeSha, tree: entries, truncated })
+    if (newTreeStatus) return fail(newTreeStatus, 'nope')
+    state.tree = JSON.parse(rawBody)
+    return { status: 201, body: { sha: EXPORT_NEW_TREE } }
+  })
+  stubReply(`${base}/git/commits`, ({ init, rawBody }) => {
+    state.calls.push('commit')
+    state.headers.push(init.headers)
+    if ((init.method || 'GET') === 'POST') {
+      if (commitStatus) return fail(commitStatus, 'nope')
+      state.commit = JSON.parse(rawBody)
+      return { status: 201, body: { sha: EXPORT_NEW_COMMIT } }
+    }
+    return ok({ sha: headSha, tree: { sha: treeSha } })
+  })
+  stubReply(`${base}/git/refs/heads/${branch}`, ({ init, rawBody }) => {
+    state.calls.push('patch')
+    state.headers.push(init.headers)
+    state.patch = JSON.parse(rawBody)
+    if (patchStatus) return fail(patchStatus, patchMessage)
+    return ok({ ref: `refs/heads/${branch}`, object: { sha: state.patch.sha } })
+  })
+  stubReply(`${base}/git/ref/heads/${branch}`, ({ init }) => {
+    state.calls.push('ref')
+    state.headers.push(init.headers)
+    if (refStatus) return fail(refStatus, refMessage)
+    return ok({ ref: `refs/heads/${branch}`, object: { sha: headSha, type: 'commit' } })
+  })
+  // Registered last: this prefix also matches every git/... URL above.
+  stubReply(`${base}`, ({ init }) => {
+    state.calls.push('meta')
+    state.headers.push(init.headers)
+    if (metaStatus) return fail(metaStatus, 'nope')
+    return ok({ full_name: fullName, private: privateRepo, default_branch: branch })
+  })
+  return state
+}
+
+function decodeBlobText(blob) {
+  assert.equal(blob.encoding, 'base64')
+  return Buffer.from(blob.content, 'base64').toString('utf8')
+}
+
+async function deploymentRows(userId) {
+  const { results } = await d1.prepare('SELECT * FROM deployments WHERE user_id = ? ORDER BY created_at ASC, rowid ASC').bind(userId).all()
+  return results || []
+}
+
+async function auditRows(userId, action) {
+  const { results } = await d1.prepare('SELECT * FROM audit_logs WHERE user_id = ? AND action = ? ORDER BY created_at ASC, rowid ASC').bind(userId, action).all()
+  return results || []
+}
+
+await test('site export: pushes the saved draft as one commit through the GitHub Git Data API and records a deployment', async () => {
+  const dana = await register('Dana Deploy', 'dana-deploy@example.test', { ip: 'ip-dana-deploy' })
+  const evan = await register('Evan Deploy', 'evan-deploy@example.test', { ip: 'ip-evan-deploy' })
+
+  // Everything needs a session.
+  assert.equal((await call('POST', '/api/sites/site-12345678/deploy', { body: { repo: 'dana/site-export' } })).status, 401)
+  assert.equal((await call('GET', '/api/deployments')).status, 401)
+
+  const created = await call('POST', '/api/sites', { cookie: dana.cookie, ip: 'ip-dana-deploy', body: { template: 'blank', name: 'Fieldnotes' } })
+  assert.equal(created.status, 201, created.text)
+  const siteId = created.data.site.id
+  const saved = await call('PUT', `/api/sites/${siteId}`, {
+    cookie: dana.cookie, ip: 'ip-dana-deploy',
+    body: { name: 'Fieldnotes', html: '<h1>Café ☕</h1>', css: 'h1 { color: #b45309; } /* ünïcode */', js: 'console.log("hi — pushed")' },
+  })
+  assert.equal(saved.status, 200, saved.text)
+
+  // Not configured: names what the operator must set, before any GitHub call.
+  clearStubs()
+  const before = githubCalls().length
+  const unconfigured = await call('POST', `/api/sites/${siteId}/deploy`, { cookie: dana.cookie, ip: 'ip-dana-deploy', withEnv: env, body: { repo: 'dana/site-export' } })
+  assert.equal(unconfigured.status, 503, unconfigured.text)
+  assert.equal(unconfigured.data.code, 'not_configured')
+  assert.deepEqual(unconfigured.data.missing, ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY'])
+
+  // Configured but not connected.
+  const notConnected = await call('POST', `/api/sites/${siteId}/deploy`, { cookie: dana.cookie, ip: 'ip-dana-deploy', withEnv: INT_ENV, body: { repo: 'dana/site-export' } })
+  assert.equal(notConnected.status, 409, notConnected.text)
+  assert.equal(notConnected.data.code, 'not_connected')
+  assert.match(notConnected.data.error, /Integrations/)
+  assert.equal(githubCalls().length, before, 'no GitHub request is made for unconfigured or unconnected accounts')
+
+  // Connected: one export writes three blobs, one tree, one commit and one ref update.
+  await connectGithub(dana, { token: 'gho_dana_token' })
+  const github = stubGithubExport({
+    entries: [
+      { path: 'README.md', type: 'blob' },
+      { path: 'my-site', type: 'tree' },
+      { path: 'my-site/styles.css', type: 'blob' },
+      { path: 'my-site/old-notes.txt', type: 'blob' },
+    ],
+  })
+  const res = await call('POST', `/api/sites/${siteId}/deploy`, {
+    cookie: dana.cookie, ip: 'ip-dana-deploy', withEnv: INT_ENV, body: { repo: 'dana/site-export', path: ' my-site ' },
+  })
+  assert.equal(res.status, 201, res.text)
+  const deployment = res.data.deployment
+  assert.ok(deployment.id, 'a deployment id')
+  assert.equal(deployment.siteId, siteId)
+  assert.equal(deployment.siteName, 'Fieldnotes')
+  assert.equal(deployment.repoOwner, 'dana')
+  assert.equal(deployment.repoName, 'site-export')
+  assert.equal(deployment.fullName, 'dana/site-export')
+  assert.equal(deployment.branch, 'main')
+  assert.equal(deployment.path, 'my-site', 'the folder path is trimmed')
+  assert.equal(deployment.commitSha, EXPORT_NEW_COMMIT)
+  assert.equal(deployment.commitUrl, `https://github.com/dana/site-export/commit/${EXPORT_NEW_COMMIT}`)
+  assert.ok(deployment.createdAt > 0)
+  assert.equal(res.data.site.id, siteId)
+  assert.equal(res.data.site.html, '<h1>Café ☕</h1>', 'the saved draft is what gets exported')
+  assert.ok(!res.text.includes('gho_dana_token'), 'the token never appears in the reply')
+
+  // The exact Git Data API sequence: meta, ref, commit, tree, 3 blobs, tree, commit, ref update.
+  assert.deepEqual(github.calls, ['meta', 'ref', 'commit', 'tree', 'blob', 'blob', 'blob', 'tree', 'commit', 'patch'])
+  assert.ok(github.headers.every((headers) => headers.Authorization === 'Bearer gho_dana_token'), 'every GitHub call carries the decrypted token')
+  assert.equal(github.headers.filter((headers) => headers['Content-Type'] === 'application/json').length, 6, 'blobs, tree, commit and ref update send JSON bodies')
+
+  // Files: a standalone index.html that links the two sibling files, UTF-8 preserved.
+  assert.equal(github.blobs.length, 3)
+  const [indexBlob, cssBlob, jsBlob] = github.blobs.map(decodeBlobText)
+  assert.match(indexBlob, /^<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Fieldnotes<\/title>\n<link rel="stylesheet" href="styles\.css">\n<\/head>\n<body>\n<h1>Café ☕<\/h1>\n<script src="app\.js"><\/script>\n<\/body>\n<\/html>\n$/)
+  assert.ok(!indexBlob.includes('color: #b45309'), 'styles stay in styles.css, not inline')
+  assert.ok(!indexBlob.includes('console.log'), 'scripts stay in app.js, not inline')
+  assert.equal(cssBlob, 'h1 { color: #b45309; } /* ünïcode */')
+  assert.equal(jsBlob, 'console.log("hi — pushed")')
+
+  // Tree: added on top of the existing tree, with folder-prefixed paths and 0644 file mode.
+  assert.equal(github.tree.base_tree, EXPORT_TREE)
+  assert.deepEqual(github.tree.tree, [
+    { path: 'my-site/index.html', mode: '100644', type: 'blob', sha: 'blob1' },
+    { path: 'my-site/styles.css', mode: '100644', type: 'blob', sha: 'blob2' },
+    { path: 'my-site/app.js', mode: '100644', type: 'blob', sha: 'blob3' },
+  ])
+
+  // Commit: the old head is its only parent, and the message names the site.
+  assert.deepEqual(github.commit, { message: 'Export Fieldnotes from Sable', tree: EXPORT_NEW_TREE, parents: [EXPORT_HEAD] })
+  // Branch: fast-forwarded to the new commit, never forced.
+  assert.deepEqual(github.patch, { sha: EXPORT_NEW_COMMIT, force: false })
+
+  // Stored row, audit row and integration last-used timestamp.
+  const rows = await deploymentRows(dana.user.id)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].id, deployment.id)
+  assert.equal(rows[0].commit_sha, EXPORT_NEW_COMMIT)
+  assert.equal(rows[0].commit_url, deployment.commitUrl)
+  const audits = await auditRows(dana.user.id, 'site.deployed')
+  assert.equal(audits.length, 1)
+  assert.equal(audits[0].detail, `Fieldnotes → dana/site-export/my-site @ main (${EXPORT_NEW_COMMIT.slice(0, 7)})`)
+  assert.ok(!String(audits[0].detail).includes('Café'), 'the audit detail holds the target, not the code')
+  const integration = await githubRow(dana.user.id)
+  assert.ok(integration.last_used_at > 0, 'the GitHub connection records its last use')
+  assert.ok(integration.last_used_at >= deployment.createdAt)
+
+  // The deployments list: only this account's exports, with the GitHub status flags.
+  const list = await call('GET', '/api/deployments', { cookie: dana.cookie, withEnv: INT_ENV })
+  assert.equal(list.status, 200, list.text)
+  assert.deepEqual(list.data.deployments.map((item) => item.id), [deployment.id])
+  assert.deepEqual(list.data.github, { configured: true, connected: true, missing: [] })
+  assert.ok(!list.text.includes('gho_dana_token'))
+
+  // Honest status flags for other states: deployment history does not depend on GitHub being connected.
+  const unconfiguredList = await call('GET', '/api/deployments', { cookie: dana.cookie, withEnv: env })
+  assert.equal(unconfiguredList.status, 200, unconfiguredList.text)
+  assert.deepEqual(unconfiguredList.data.github, { configured: false, connected: false, missing: ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY'] })
+  assert.equal(unconfiguredList.data.deployments.length, 1, 'past exports are still listed when GitHub is not set up')
+  const evanList = await call('GET', '/api/deployments', { cookie: evan.cookie, withEnv: INT_ENV })
+  assert.deepEqual(evanList.data.deployments, [], 'another account sees none of Dana’s exports')
+  assert.deepEqual(evanList.data.github, { configured: true, connected: false, missing: [] })
+
+  // A second export to the repository root: no folder prefix, and a replaced file is reported only in the summary.
+  clearStubs()
+  const rootExport = stubGithubExport({ entries: [{ path: 'index.html', type: 'blob' }, { path: 'docs', type: 'tree' }] })
+  const second = await call('POST', `/api/sites/${siteId}/deploy`, { cookie: dana.cookie, ip: 'ip-dana-deploy', withEnv: INT_ENV, body: { repo: 'dana/site-export' } })
+  assert.equal(second.status, 201, second.text)
+  assert.equal(second.data.deployment.path, '')
+  assert.deepEqual(rootExport.tree.tree.map((entry) => entry.path), ['index.html', 'styles.css', 'app.js'])
+  assert.equal((await deploymentRows(dana.user.id)).length, 2)
+  const listAgain = await call('GET', '/api/deployments', { cookie: dana.cookie, withEnv: INT_ENV })
+  assert.equal(listAgain.data.deployments[0].id, second.data.deployment.id, 'the newest export is first')
+  clearStubs()
+})
+
+await test('site export: validates the target before calling GitHub, and maps private, empty, conflicting and refused pushes honestly', async () => {
+  const dana = await register('Dana Checks', 'dana-deploy-checks@example.test', { ip: 'ip-dana-checks' })
+  const evan = await register('Evan Checks', 'evan-deploy-checks@example.test', { ip: 'ip-evan-checks' })
+  const created = await call('POST', '/api/sites', { cookie: dana.cookie, ip: 'ip-dana-checks', body: { name: 'Checks' } })
+  const siteId = created.data.site.id
+  const evanSite = await call('POST', '/api/sites', { cookie: evan.cookie, ip: 'ip-evan-checks', body: { name: 'Evan site' } })
+
+  clearStubs()
+  await connectGithub(dana, { token: 'gho_checks_token' })
+  const before = githubCalls().length
+  const deploy = (body, options = {}) => call('POST', `/api/sites/${siteId}/deploy`, { cookie: dana.cookie, ip: 'ip-dana-checks', withEnv: INT_ENV, body, ...options })
+
+  // Bad repositories and paths are refused with 400 before GitHub is contacted.
+  for (const repo of ['', 'just-a-name', 'a/b/c', 'dana/', '/site', 'bad name/site', 'dana/site/extra', 'dana/..', 42, null]) {
+    const res = await deploy({ repo })
+    assert.equal(res.status, 400, `repo ${JSON.stringify(repo)}: ${res.text}`)
+    assert.equal(res.data.code, 'invalid_repo')
+  }
+  for (const path of ['a//b', '/rooted', 'trailing/', '..', '../up', 'a/../b', './here', 'back\\slash', 'a'.repeat(256), 'bad\u0001name', ('b'.repeat(200) + '/').repeat(5) + 'end', 7]) {
+    const res = await deploy({ repo: 'dana/site-export', path })
+    assert.equal(res.status, 400, `path ${JSON.stringify(String(path)).slice(0, 40)}: ${res.text}`)
+    assert.equal(res.data.code, 'invalid_path')
+  }
+  assert.equal(githubCalls().length, before, 'no GitHub request is made for an invalid repository or path')
+
+  // Ownership: someone else's site, or a missing one, is a 404 and never reaches GitHub.
+  const foreign = await call('POST', `/api/sites/${evanSite.data.site.id}/deploy`, { cookie: dana.cookie, ip: 'ip-dana-checks', withEnv: INT_ENV, body: { repo: 'dana/site-export' } })
+  assert.equal(foreign.status, 404, foreign.text)
+  const missing = await call('POST', '/api/sites/site-does-not-exist/deploy', { cookie: dana.cookie, ip: 'ip-dana-checks', withEnv: INT_ENV, body: { repo: 'dana/site-export' } })
+  assert.equal(missing.status, 404, missing.text)
+  assert.equal(githubCalls().length, before)
+
+  // Private repository: refused after the metadata check, before anything is written.
+  let github = stubGithubExport({ privateRepo: true })
+  let res = await deploy({ repo: 'dana/site-export' })
+  assert.equal(res.status, 403, res.text)
+  assert.equal(res.data.code, 'private_repo')
+  assert.match(res.data.error, /public repositories/)
+  assert.deepEqual(github.calls, ['meta'], 'nothing is written to a private repository')
+
+  // Empty repository: GitHub answers 409 on the ref lookup.
+  clearStubs()
+  github = stubGithubExport({ refStatus: 409, refMessage: 'Git Repository is empty.' })
+  res = await deploy({ repo: 'dana/site-export' })
+  assert.equal(res.status, 409, res.text)
+  assert.equal(res.data.code, 'empty_repo')
+  assert.deepEqual(github.calls, ['meta', 'ref'])
+
+  // A folder already exists where an exported file must go.
+  clearStubs()
+  github = stubGithubExport({ entries: [{ path: 'docs/index.html', type: 'tree' }, { path: 'docs', type: 'tree' }] })
+  res = await deploy({ repo: 'dana/site-export', path: 'docs' })
+  assert.equal(res.status, 409, res.text)
+  assert.equal(res.data.code, 'conflict')
+  assert.match(res.data.error, /already a folder at “docs\/index\.html”/)
+  assert.ok(!github.calls.includes('blob'), 'no blob is written when the target conflicts')
+
+  // A file sits where the folder needs to be.
+  clearStubs()
+  github = stubGithubExport({ entries: [{ path: 'docs', type: 'blob' }] })
+  res = await deploy({ repo: 'dana/site-export', path: 'docs' })
+  assert.equal(res.status, 409, res.text)
+  assert.equal(res.data.code, 'conflict')
+  assert.match(res.data.error, /“docs” is a file/)
+  assert.ok(!github.calls.includes('blob'))
+
+  // A tree too large for GitHub to list in full cannot be checked for clashes.
+  clearStubs()
+  github = stubGithubExport({ truncated: true })
+  res = await deploy({ repo: 'dana/site-export' })
+  assert.equal(res.status, 413, res.text)
+  assert.equal(res.data.code, 'too_large')
+  assert.ok(!github.calls.includes('blob'))
+
+  // The branch moved between reading and writing: GitHub refuses the ref update.
+  clearStubs()
+  github = stubGithubExport({ patchStatus: 422 })
+  res = await deploy({ repo: 'dana/site-export' })
+  assert.equal(res.status, 409, res.text)
+  assert.equal(res.data.code, 'conflict')
+  assert.match(res.data.error, /branch may have moved/)
+  assert.deepEqual(github.patch, { sha: EXPORT_NEW_COMMIT, force: false }, 'the ref update is never retried with force')
+
+  // A plain 403 on a write means the token may not write (not a rate limit).
+  clearStubs()
+  github = stubGithubExport({ blobStatus: 403, blobMessage: 'Resource not accessible by integration' })
+  res = await deploy({ repo: 'dana/site-export' })
+  assert.equal(res.status, 409, res.text)
+  assert.equal(res.data.code, 'reauth')
+  assert.match(res.data.error, /refused the push/)
+
+  // GitHub's own rate limit is reported as such.
+  clearStubs()
+  github = stubGithubExport({ blobStatus: 403, blobMessage: 'API rate limit exceeded for user ID 1.' })
+  res = await deploy({ repo: 'dana/site-export' })
+  assert.equal(res.status, 429, res.text)
+  assert.equal(res.data.code, 'upstream_rate_limited')
+
+  // None of those failures recorded a deployment or used up a commit.
+  assert.equal((await deploymentRows(dana.user.id)).length, 0, 'failed exports leave no deployment rows')
+  const listed = await call('GET', '/api/deployments', { cookie: dana.cookie, withEnv: INT_ENV })
+  assert.deepEqual(listed.data.deployments, [])
+  clearStubs()
+})
+
+await test('site export: rate limited per account; deleting a site or an account removes only Sable’s export history', async () => {
+  const frank = await register('Frank Exports', 'frank-exports@example.test', { ip: 'ip-frank-exports' })
+  const grace = await register('Grace Exports', 'grace-exports@example.test', { ip: 'ip-grace-exports' })
+  await connectGithub(frank, { token: 'gho_frank_token' })
+  await connectGithub(grace, { token: 'gho_grace_token' })
+
+  const first = await call('POST', '/api/sites', { cookie: frank.cookie, ip: 'ip-frank-exports', body: { name: 'First site' } })
+  const firstId = first.data.site.id
+  const second = await call('POST', '/api/sites', { cookie: frank.cookie, ip: 'ip-frank-exports', body: { name: 'Second site' } })
+  const secondId = second.data.site.id
+
+  clearStubs()
+  stubGithubExport()
+  const created = []
+  for (let i = 0; i < 20; i += 1) {
+    const siteId = i === 0 ? firstId : secondId
+    const res = await call('POST', `/api/sites/${siteId}/deploy`, { cookie: frank.cookie, ip: 'ip-frank-exports', withEnv: INT_ENV, body: { repo: 'dana/site-export', path: `try-${i}` } })
+    assert.equal(res.status, 201, `export ${i + 1}: ${res.text}`)
+    created.push(res.data.deployment.id)
+  }
+  const callsBeforeLimit = githubCalls().length
+  const over = await call('POST', `/api/sites/${firstId}/deploy`, { cookie: frank.cookie, ip: 'ip-frank-exports', withEnv: INT_ENV, body: { repo: 'dana/site-export' } })
+  assert.equal(over.status, 429, over.text)
+  assert.match(over.data.error, /Sites were exported too often/)
+  assert.ok(Number(over.headers.get('retry-after')) > 0, 'Retry-After is sent')
+  assert.equal(githubCalls().length, callsBeforeLimit, 'a limited account never reaches GitHub')
+  assert.equal((await deploymentRows(frank.user.id)).length, 20)
+
+  // Newest first; ties on the same millisecond fall back to insertion order.
+  const listed = await call('GET', '/api/deployments', { cookie: frank.cookie, withEnv: INT_ENV })
+  assert.deepEqual(listed.data.deployments.map((item) => item.id), [...created].reverse())
+
+  // The limit is per account: Grace can still export while Frank is limited.
+  const graceRes = await call('POST', '/api/sites/' + (await call('POST', '/api/sites', { cookie: grace.cookie, ip: 'ip-grace-exports', body: { name: 'Grace site' } })).data.site.id + '/deploy', { cookie: grace.cookie, ip: 'ip-grace-exports', withEnv: INT_ENV, body: { repo: 'dana/site-export' } })
+  assert.equal(graceRes.status, 201, graceRes.text)
+  assert.equal((await deploymentRows(grace.user.id)).length, 1)
+
+  // Deleting a site removes Sable's rows for that site only — the other site's exports stay.
+  const firstRows = (await deploymentRows(frank.user.id)).filter((row) => row.site_id === firstId)
+  const secondRows = (await deploymentRows(frank.user.id)).filter((row) => row.site_id === secondId)
+  assert.equal(firstRows.length, 1)
+  assert.equal(secondRows.length, 19)
+  const deleted = await call('DELETE', `/api/sites/${firstId}`, { cookie: frank.cookie, ip: 'ip-frank-exports' })
+  assert.equal(deleted.status, 200, deleted.text)
+  const afterDelete = await deploymentRows(frank.user.id)
+  assert.equal(afterDelete.length, 19)
+  assert.ok(afterDelete.every((row) => row.site_id === secondId), 'only the deleted site’s export history is removed')
+  assert.equal((await deploymentRows(grace.user.id)).length, 1, 'another account’s history is untouched')
+
+  // Confirmed account deletion removes every export row the account owns.
+  const heidi = await register('Heidi Exports', 'heidi-exports@example.test', { ip: 'ip-heidi-exports' })
+  await connectGithub(heidi, { token: 'gho_heidi_token' })
+  const heidiSite = await call('POST', '/api/sites', { cookie: heidi.cookie, ip: 'ip-heidi-exports', body: { name: 'Heidi site' } })
+  const heidiExport = await call('POST', `/api/sites/${heidiSite.data.site.id}/deploy`, { cookie: heidi.cookie, ip: 'ip-heidi-exports', withEnv: INT_ENV, body: { repo: 'dana/site-export' } })
+  assert.equal(heidiExport.status, 201, heidiExport.text)
+  assert.equal((await deploymentRows(heidi.user.id)).length, 1)
+  const request = await call('POST', '/api/auth/account/delete-request', { ip: 'ip-heidi-exports', cookie: heidi.cookie, body: { password: PASSWORD } })
+  assert.equal(request.status, 202, request.text)
+  const deleteToken = tokenFromLastEmail('heidi-exports@example.test', '/confirm-deletion')
+  assert.ok(deleteToken, 'the deletion email carries a link')
+  const confirmed = await call('POST', '/api/auth/account/confirm-deletion', { ip: 'ip-heidi-exports', body: { token: deleteToken } })
+  assert.equal(confirmed.status, 200, confirmed.text)
+  assert.equal((await deploymentRows(heidi.user.id)).length, 0, 'export history is deleted with the account')
+  assert.equal((await deploymentRows(frank.user.id)).length, 19, 'other accounts’ history is untouched')
+  clearStubs()
+})
+
 /* ---------------------------------- Skills -------------------------------- */
 
 /** Build a text/event-stream Response for a stubbed model round. */
@@ -3067,6 +3462,604 @@ await test('skills: confirmed account deletion removes the call log and enabled 
   assert.equal(await countFor('conversation_skills'), 0, 'enabled skills are deleted with the account')
   const session = await call('GET', '/api/auth/session', { cookie: nina.cookie })
   assert.equal(session.data?.user ?? null, null, 'the session no longer works')
+  clearStubs()
+})
+
+/* ---------------------------------- Video --------------------------------- */
+
+const VIDEO_ENV = { ...env, COMFYUI_URL: 'https://comfy.sable.test', COMFYUI_API_TOKEN: 'comfy-secret-token' }
+const VIDEO_BYTES = Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+const videoState = {
+  jobs: 0, promptCalls: [], history: {}, viewCalls: [], viewMode: 'ok', submitMode: 'ok',
+}
+
+function installComfyStubs() {
+  stubReply('comfy.sable.test/prompt', ({ init }) => {
+    const body = JSON.parse(init.body)
+    videoState.promptCalls.push({ headers: init.headers, body })
+    if (videoState.submitMode === 'network') throw new TypeError('network down')
+    if (videoState.submitMode === 'refused') return { status: 401, body: { error: 'Unauthorized' } }
+    if (videoState.submitMode === 'workflow') {
+      return { status: 400, body: { error: { message: 'Invalid workflow', details: 'node 3' }, node_errors: { 3: { errors: [{ message: 'Value not in list', details: 'sampler_name' }] } } } }
+    }
+    if (videoState.submitMode === 'html') return { status: 502, contentType: 'text/html', body: '<html>Bad gateway</html>' }
+    const n = ++videoState.jobs
+    return { status: 200, body: { prompt_id: `job-${n}` } }
+  })
+  stubReply('comfy.sable.test/history/', ({ url }) => {
+    const id = decodeURIComponent(url.split('/history/')[1] || '')
+    const entry = videoState.history[id]
+    if (!entry) return { status: 200, body: {} }
+    if (entry === 'fail500') return { status: 500, body: { error: 'busy' } }
+    return { status: 200, body: { [id]: entry } }
+  })
+  stubReply('comfy.sable.test/view?', ({ url, init }) => {
+    videoState.viewCalls.push({ url, headers: init.headers })
+    if (videoState.viewMode === '404') return { status: 404, body: 'gone', contentType: 'text/plain' }
+    if (videoState.viewMode === '500') return { status: 500, body: 'boom', contentType: 'text/plain' }
+    const range = init.headers?.Range
+    if (range === 'bytes=0-3') {
+      return new Response(VIDEO_BYTES.slice(0, 4), {
+        status: 206,
+        headers: { 'Content-Type': 'video/mp4', 'Content-Length': '4', 'Content-Range': 'bytes 0-3/16', 'Accept-Ranges': 'bytes' },
+      })
+    }
+    return new Response(VIDEO_BYTES, {
+      status: 200,
+      headers: { 'Content-Type': 'video/mp4', 'Content-Length': '16', 'Accept-Ranges': 'bytes' },
+    })
+  })
+}
+
+function comfyCallsSince(index) {
+  return upstream.slice(index).filter((item) => item.url.startsWith('https://comfy.sable.test/'))
+}
+
+function rawGet(path, { cookie, withEnv = VIDEO_ENV, headers = {} } = {}) {
+  const all = { Origin: ORIGIN, ...headers }
+  if (cookie) all.Cookie = cookie
+  return worker.fetch(new Request(ORIGIN + path, { headers: all }), withEnv, { waitUntil() {} })
+}
+
+function successHistory(filename = 'ComfyUI_00001_.mp4', subfolder = 'video', type = 'output') {
+  return {
+    status: { status_str: 'success', completed: true, messages: [] },
+    outputs: { 50: { images: [{ filename, subfolder, type }] } },
+  }
+}
+
+clearStubs()
+const vera = await register('Vera Video', 'vera-video@example.test', { ip: 'ip-vera' })
+const walter = await register('Walter Watching', 'walter-video@example.test', { ip: 'ip-walter' })
+
+await test('video: needs a session, is honest when ComfyUI is not set up and never leaks server settings', async () => {
+  assert.equal((await call('GET', '/api/videos')).status, 401)
+  assert.equal((await call('POST', '/api/videos', { body: { prompt: 'A fox' } })).status, 401)
+  assert.equal((await call('GET', '/api/videos/abcdefgh-0000/file')).status, 401)
+  assert.equal((await call('DELETE', '/api/videos/abcdefgh-0000')).status, 401)
+
+  const before = upstream.length
+  const list = await call('GET', '/api/videos', { cookie: vera.cookie })
+  assert.equal(list.status, 200, list.text)
+  assert.deepEqual(list.data.videos, [])
+  assert.equal(list.data.video.configured, false)
+  assert.deepEqual(list.data.video.missing, ['COMFYUI_URL'])
+  assert.equal(list.data.video.customWorkflow, false)
+  assert.ok(list.data.video.defaultNegative.length > 40, 'the Wan negative prompt is offered to the form')
+  assert.equal(list.data.video.url, undefined)
+  assert.equal(list.data.video.token, undefined)
+
+  const blocked = await call('POST', '/api/videos', { cookie: vera.cookie, body: { prompt: 'A fox in snow' } })
+  assert.equal(blocked.status, 503, blocked.text)
+  assert.equal(blocked.data.code, 'not_configured')
+  assert.deepEqual(blocked.data.missing, ['COMFYUI_URL'])
+  assert.equal(upstream.length, before, 'nothing is called upstream when ComfyUI is not configured')
+
+  const badUrl = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: { ...VIDEO_ENV, COMFYUI_URL: 'ftp://comfy.test' }, body: { prompt: 'A fox in snow' } })
+  assert.equal(badUrl.status, 503)
+  assert.match(badUrl.data.urlProblem, /http:\/\/ or https:\/\//)
+  const credsUrl = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: { ...VIDEO_ENV, COMFYUI_URL: 'https://user:pass@comfy.test' }, body: { prompt: 'A fox in snow' } })
+  assert.equal(credsUrl.status, 503)
+  assert.match(credsUrl.data.urlProblem, /username or password/)
+  const badWorkflow = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: { ...VIDEO_ENV, COMFYUI_VIDEO_WORKFLOW: '{"1":{"class_type":"KSampler"}}' }, body: { prompt: 'A fox in snow' } })
+  assert.equal(badWorkflow.status, 503)
+  assert.match(badWorkflow.data.workflowProblem, /not valid ComfyUI API-format workflow JSON/)
+  const badJson = await call('GET', '/api/videos', { cookie: vera.cookie, withEnv: { ...VIDEO_ENV, COMFYUI_VIDEO_WORKFLOW: 'not json' } })
+  assert.equal(badJson.data.video.configured, false)
+  assert.match(badJson.data.video.workflowProblem, /not valid ComfyUI API-format workflow JSON/)
+  assert.equal(upstream.length, before, 'invalid settings never reach the network')
+})
+
+await test('video: prompts, negative prompts and seeds are validated before settings or quota are touched', async () => {
+  const before = upstream.length
+  const cases = [
+    [{}, 'invalid_prompt'],
+    [{ prompt: '   ' }, 'invalid_prompt'],
+    [{ prompt: 'x'.repeat(1501) }, 'invalid_prompt'],
+    [{ prompt: 42 }, 'invalid_prompt'],
+    [{ prompt: 'A fox', negativePrompt: 7 }, 'invalid_negative'],
+    [{ prompt: 'A fox', negativePrompt: 'n'.repeat(1001) }, 'invalid_negative'],
+    [{ prompt: 'A fox', seed: -1 }, 'invalid_seed'],
+    [{ prompt: 'A fox', seed: 1.5 }, 'invalid_seed'],
+    [{ prompt: 'A fox', seed: 'abc' }, 'invalid_seed'],
+    [{ prompt: 'A fox', seed: 4294967296 }, 'invalid_seed'],
+    [{ prompt: 'A fox', seed: true }, 'invalid_seed'],
+  ]
+  for (const [body, code] of cases) {
+    const res = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: VIDEO_ENV, body })
+    assert.equal(res.status, 400, `${JSON.stringify(body).slice(0, 60)} → ${res.text}`)
+    assert.equal(res.data.code, code)
+  }
+  assert.equal(upstream.length, before, 'no invalid body reaches ComfyUI')
+  const quota = await d1.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key = ?').bind(`video:create:${vera.user.id}`).first()
+  assert.equal(quota.n, 0, 'refused bodies do not use the video allowance')
+})
+
+await test('video: queues one Wan workflow on ComfyUI, polls it, streams the result with Range and keeps it owner-only', async () => {
+  installComfyStubs()
+  videoState.submitMode = 'ok'
+  videoState.viewMode = 'ok'
+  const before = upstream.length
+  const created = await call('POST', '/api/videos', {
+    cookie: vera.cookie, withEnv: VIDEO_ENV, ip: 'ip-vera',
+    body: { prompt: '  A red kite over snowy hills  ', negativePrompt: 'blurry, text', seed: 1234567890 },
+  })
+  assert.equal(created.status, 202, created.text)
+  const video = created.data.video
+  assert.equal(video.status, 'processing')
+  assert.equal(video.prompt, 'A red kite over snowy hills')
+  assert.equal(video.negativePrompt, 'blurry, text')
+  assert.equal(video.seed, 1234567890)
+  assert.equal(video.model, 'Wan 2.1 T2V 1.3B')
+  assert.equal(video.backend, 'comfyui')
+  assert.equal(video.fileUrl, null)
+  assert.match(video.id, /^[A-Za-z0-9-]{8,64}$/)
+
+  const submit = comfyCallsSince(before)
+  assert.equal(submit.length, 1, 'exactly one ComfyUI call')
+  assert.equal(submit[0].url, 'https://comfy.sable.test/prompt')
+  assert.equal(submit[0].method, 'POST')
+  assert.equal(submit[0].headers.Authorization, 'Bearer comfy-secret-token')
+  assert.match(submit[0].body.client_id, /^sable-/)
+  const nodes = submit[0].body.prompt
+  assert.equal(nodes['6'].class_type, 'CLIPTextEncode')
+  assert.equal(nodes['6'].inputs.text, 'A red kite over snowy hills')
+  assert.equal(nodes['7'].inputs.text, 'blurry, text')
+  assert.deepEqual(nodes['6'].inputs.clip, ['38', 0])
+  assert.equal(nodes['38'].inputs.clip_name, 'umt5_xxl_fp8_e4m3fn_scaled.safetensors')
+  assert.equal(nodes['37'].inputs.unet_name, 'wan2.1_t2v_1.3B_fp16.safetensors')
+  assert.equal(nodes['39'].inputs.vae_name, 'wan_2.1_vae.safetensors')
+  assert.equal(nodes['3'].class_type, 'KSampler')
+  assert.equal(nodes['3'].inputs.seed, 1234567890, 'the seed is sent as an integer, not a string')
+  assert.equal(nodes['3'].inputs.steps, 30)
+  assert.equal(nodes['3'].inputs.cfg, 6)
+  assert.deepEqual(nodes['3'].inputs.positive, ['6', 0])
+  assert.deepEqual(nodes['3'].inputs.negative, ['7', 0])
+  assert.equal(nodes['49'].class_type, 'CreateVideo')
+  assert.equal(nodes['49'].inputs.fps, 16)
+  assert.equal(nodes['50'].class_type, 'SaveVideo')
+  assert.deepEqual(nodes['50'].inputs.video, ['49', 0])
+
+  const row = await d1.prepare('SELECT * FROM videos WHERE id = ?').bind(video.id).first()
+  assert.equal(row.provider_job_id, 'job-1')
+  assert.equal(row.user_id, vera.user.id)
+  const auditRow = await d1.prepare("SELECT detail FROM audit_logs WHERE user_id = ? AND action = 'video.create' ORDER BY created_at DESC, rowid DESC LIMIT 1").bind(vera.user.id).first()
+  assert.ok(auditRow, 'creating a video is audited')
+  assert.ok(!auditRow.detail.includes('kite'), 'the audit log never stores the prompt')
+
+  // One video at a time per account; a busy refusal does not reach ComfyUI or use quota.
+  const countBeforeBusy = videoState.promptCalls.length
+  const busy = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'Second video' } })
+  assert.equal(busy.status, 409, busy.text)
+  assert.equal(busy.data.code, 'busy')
+  assert.equal(busy.data.videoId, video.id)
+  assert.equal(videoState.promptCalls.length, countBeforeBusy, 'no ComfyUI call while one video is already generating')
+
+  const list = await call('GET', '/api/videos', { cookie: vera.cookie, withEnv: VIDEO_ENV })
+  assert.equal(list.status, 200)
+  assert.equal(list.data.video.configured, true)
+  assert.equal(list.data.videos.length, 1)
+  assert.equal(list.data.videos[0].id, video.id)
+  assert.ok(!list.text.includes('comfy-secret-token'), 'the ComfyUI token never reaches the browser')
+  assert.ok(!list.text.includes('comfy.sable.test'), 'the ComfyUI URL never reaches the browser')
+
+  // Empty history and a running status both keep the job processing.
+  const pending = await call('GET', `/api/videos/${video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })
+  assert.equal(pending.status, 200, pending.text)
+  assert.equal(pending.data.video.status, 'processing')
+  videoState.history['job-1'] = { status: { status_str: 'running', completed: false, messages: [] }, outputs: {} }
+  assert.equal((await call('GET', `/api/videos/${video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })).data.video.status, 'processing')
+  // A failing history poll is swallowed: the job stays processing for the next poll.
+  videoState.history['job-1'] = 'fail500'
+  assert.equal((await call('GET', `/api/videos/${video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })).data.video.status, 'processing')
+  // 404 from /file before the video is ready.
+  assert.equal((await rawGet(`/api/videos/${video.id}/file`, { cookie: vera.cookie })).status, 409)
+
+  // A temp copy is ignored; the output mp4 is chosen.
+  videoState.history['job-1'] = {
+    status: { status_str: 'success', completed: true, messages: [] },
+    outputs: { 50: { images: [
+      { filename: 'ComfyUI_00001_.mp4', subfolder: 'video', type: 'temp' },
+      { filename: 'ComfyUI_00001_.txt', subfolder: 'video', type: 'output' },
+      { filename: 'ComfyUI_00001_.mp4', subfolder: 'video', type: 'output' },
+    ] } },
+  }
+  const done = await call('GET', `/api/videos/${video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })
+  assert.equal(done.status, 200, done.text)
+  assert.equal(done.data.video.status, 'succeeded')
+  assert.equal(done.data.video.filename, 'ComfyUI_00001_.mp4')
+  assert.equal(done.data.video.mime, 'video/mp4')
+  assert.equal(done.data.video.fileUrl, `/api/videos/${video.id}/file`)
+  assert.equal(done.data.video.error, null)
+  assert.ok(done.data.video.finishedAt > 0)
+
+  // Other accounts cannot see, stream or delete it.
+  assert.equal((await call('GET', `/api/videos/${video.id}`, { cookie: walter.cookie, withEnv: VIDEO_ENV })).status, 404)
+  assert.equal((await rawGet(`/api/videos/${video.id}/file`, { cookie: walter.cookie })).status, 404)
+  assert.equal((await call('DELETE', `/api/videos/${video.id}`, { cookie: walter.cookie, withEnv: VIDEO_ENV })).status, 404)
+  assert.equal((await rawGet(`/api/videos/${video.id}/file`)).status, 401)
+  assert.equal((await call('GET', '/api/videos/not-a-real-id', { cookie: vera.cookie, withEnv: VIDEO_ENV })).status, 404)
+
+  // Range request: passed through to ComfyUI's /view and answered with 206.
+  const viewBefore = videoState.viewCalls.length
+  const ranged = await rawGet(`/api/videos/${video.id}/file`, { cookie: vera.cookie, headers: { Range: 'bytes=0-3' } })
+  assert.equal(ranged.status, 206)
+  assert.equal(ranged.headers.get('Content-Type'), 'video/mp4')
+  assert.equal(ranged.headers.get('Content-Range'), 'bytes 0-3/16')
+  assert.equal(ranged.headers.get('Content-Length'), '4')
+  assert.equal(ranged.headers.get('Accept-Ranges'), 'bytes')
+  assert.equal(ranged.headers.get('Cache-Control'), 'private, no-store')
+  assert.match(ranged.headers.get('Content-Disposition'), /^inline; filename="ComfyUI_00001_\.mp4"$/)
+  assert.deepEqual([...new Uint8Array(await ranged.arrayBuffer())], [0, 1, 2, 3])
+  const viewCall = videoState.viewCalls[viewBefore]
+  assert.equal(viewCall.headers.Authorization, 'Bearer comfy-secret-token')
+  assert.equal(viewCall.headers.Range, 'bytes=0-3')
+  const viewUrl = new URL(viewCall.url)
+  assert.equal(viewUrl.pathname, '/view')
+  assert.equal(viewUrl.searchParams.get('filename'), 'ComfyUI_00001_.mp4')
+  assert.equal(viewUrl.searchParams.get('subfolder'), 'video')
+  assert.equal(viewUrl.searchParams.get('type'), 'output')
+
+  // Full request, without Range, returns the whole file and does not pass a Range header upstream.
+  const full = await rawGet(`/api/videos/${video.id}/file`, { cookie: vera.cookie, headers: { Range: 'items=0-3' } })
+  assert.equal(full.status, 200)
+  assert.equal(full.headers.get('Content-Length'), '16')
+  assert.equal(videoState.viewCalls.at(-1).headers.Range, undefined, 'a malformed range is dropped instead of forwarded')
+  assert.deepEqual([...new Uint8Array(await full.arrayBuffer())], [...VIDEO_BYTES])
+  assert.equal(videoState.jobs, 1)
+})
+
+await test('video: ComfyUI errors, missing outputs and the 30-minute timeout settle a job honestly', async () => {
+  // Job 2: ComfyUI reports an execution error.
+  videoState.history['job-2'] = { status: { status_str: 'error', completed: false, messages: [['execution_error', { exception_message: 'CUDA out of memory. Tried to allocate 2.00 GiB' }]] }, outputs: {} }
+  const second = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'A paper boat on a puddle', negativePrompt: '' } })
+  assert.equal(second.status, 202, second.text)
+  assert.equal(second.data.video.negativePrompt, '', 'a cleared negative prompt is sent empty, not replaced by the default')
+  assert.equal(videoState.promptCalls.at(-1).body.prompt['7'].inputs.text, '')
+  const randomSeed = second.data.video.seed
+  assert.ok(Number.isInteger(randomSeed) && randomSeed >= 0 && randomSeed <= 4294967295, 'an omitted seed becomes a random integer seed')
+  const failed = await call('GET', `/api/videos/${second.data.video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })
+  assert.equal(failed.data.video.status, 'failed')
+  assert.match(failed.data.video.error, /CUDA out of memory/)
+  assert.ok(failed.data.video.error.length <= 300, 'the stored error is bounded')
+  assert.equal(failed.data.video.fileUrl, null)
+  assert.equal((await rawGet(`/api/videos/${second.data.video.id}/file`, { cookie: vera.cookie })).status, 409, 'a failed video has no file to stream')
+
+  // Job 3: ComfyUI says success but produced only a non-video output.
+  videoState.history['job-3'] = { status: { status_str: 'success', completed: true, messages: [] }, outputs: { 50: { images: [{ filename: 'preview.png', subfolder: '', type: 'output' }, { filename: 'temp.mp4', subfolder: '', type: 'temp' }] } } }
+  const third = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'Rain on a tin roof', seed: '42' } })
+  assert.equal(third.status, 202, third.text)
+  assert.equal(third.data.video.seed, 42, 'a numeric string seed is accepted as an integer')
+  const noFile = await call('GET', `/api/videos/${third.data.video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })
+  assert.equal(noFile.data.video.status, 'failed')
+  assert.match(noFile.data.video.error, /no video file was found in its output/)
+
+  // Job 4: still processing after 30 minutes → timed out without asking ComfyUI again.
+  const fourth = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'A slow sunrise' } })
+  assert.equal(fourth.status, 202, fourth.text)
+  await d1.prepare('UPDATE videos SET created_at = ? WHERE id = ?').bind(Date.now() - 31 * 60 * 1000, fourth.data.video.id).run()
+  const before = upstream.length
+  const timedOut = await call('GET', `/api/videos/${fourth.data.video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })
+  assert.equal(timedOut.data.video.status, 'failed')
+  assert.match(timedOut.data.video.error, /within 30 minutes/)
+  assert.equal(upstream.length, before, 'a timed-out job is settled without another ComfyUI poll')
+
+  // Job 5: a finished .mov streams as video/quicktime; if ComfyUI loses the file, Sable answers 404 file_gone.
+  videoState.history['job-5'] = successHistory('clip.mov', '', 'output')
+  const fifth = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'Waves at dusk', seed: 4294967295 } })
+  assert.equal(fifth.status, 202, fifth.text)
+  assert.equal(fifth.data.video.seed, 4294967295, 'the largest allowed seed is accepted')
+  assert.equal(videoState.promptCalls.at(-1).body.prompt['3'].inputs.seed, 4294967295)
+  const mov = await call('GET', `/api/videos/${fifth.data.video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })
+  assert.equal(mov.data.video.status, 'succeeded')
+  assert.equal(mov.data.video.mime, 'video/quicktime')
+  videoState.viewMode = '404'
+  const gone = await rawGet(`/api/videos/${fifth.data.video.id}/file`, { cookie: vera.cookie })
+  assert.equal(gone.status, 404)
+  assert.equal((await gone.json()).code, 'file_gone')
+  videoState.viewMode = '500'
+  const upstreamDown = await rawGet(`/api/videos/${fifth.data.video.id}/file`, { cookie: vera.cookie })
+  assert.equal(upstreamDown.status, 502)
+  assert.equal((await upstreamDown.json()).code, 'upstream')
+  videoState.viewMode = 'ok'
+
+  // Removing a video deletes only the owner's Sable row and logs the action without the prompt.
+  const removed = await call('DELETE', `/api/videos/${fifth.data.video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })
+  assert.equal(removed.status, 200, removed.text)
+  assert.equal((await call('GET', `/api/videos/${fifth.data.video.id}`, { cookie: vera.cookie, withEnv: VIDEO_ENV })).status, 404)
+  const auditRow = await d1.prepare("SELECT detail FROM audit_logs WHERE user_id = ? AND action = 'video.delete' ORDER BY created_at DESC, rowid DESC LIMIT 1").bind(vera.user.id).first()
+  assert.ok(auditRow, 'removing a video is audited')
+  assert.ok(!auditRow.detail.includes('Waves'), 'the delete audit row has no prompt text')
+})
+
+await test('video: five starts per ten minutes are allowed, and ComfyUI refusals, workflow errors and network failures map to plain 502s', async () => {
+  // Vera has had five accepted starts (jobs 1–5); removing a row does not refund the allowance.
+  const beforeQuota = await d1.prepare('SELECT count FROM rate_limits WHERE key = ?').bind(`video:create:${vera.user.id}`).first()
+  assert.equal(beforeQuota.count, 5, 'the five accepted starts used the allowance')
+  const jobsBefore = videoState.jobs
+  const limit = await call('POST', '/api/videos', { cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'One video too many' } })
+  assert.equal(limit.status, 429, limit.text)
+  assert.ok(Number(limit.headers.get('Retry-After')) >= 1)
+  assert.equal(videoState.jobs, jobsBefore, 'the rate-limited request never reaches ComfyUI')
+
+  // A fresh account sees each ComfyUI failure mapped honestly, and a failed submission saves no row.
+  const willa = await register('Willa Wire', 'willa-video@example.test', { ip: 'ip-willa' })
+  clearStubs()
+  videoState.submitMode = 'ok'
+  installComfyStubs()
+  const rowsFor = async () => (await d1.prepare('SELECT COUNT(*) AS n FROM videos WHERE user_id = ?').bind(willa.user.id).first()).n
+  const jobsAtStart = videoState.jobs
+
+  videoState.submitMode = 'workflow'
+  const rejected = await call('POST', '/api/videos', { cookie: willa.cookie, withEnv: VIDEO_ENV, body: { prompt: 'A rejected workflow' } })
+  assert.equal(rejected.status, 502, rejected.text)
+  assert.equal(rejected.data.code, 'workflow_error')
+  assert.match(rejected.data.error, /ComfyUI rejected the workflow: Invalid workflow — node 3/)
+  videoState.submitMode = 'refused'
+  const refused = await call('POST', '/api/videos', { cookie: willa.cookie, withEnv: VIDEO_ENV, body: { prompt: 'A refused workflow' } })
+  assert.equal(refused.status, 502, refused.text)
+  assert.equal(refused.data.code, 'refused')
+  assert.match(refused.data.error, /COMFYUI_API_TOKEN/)
+  videoState.submitMode = 'html'
+  const html = await call('POST', '/api/videos', { cookie: willa.cookie, withEnv: VIDEO_ENV, body: { prompt: 'An HTML error page' } })
+  assert.equal(html.status, 502, html.text)
+  assert.equal(html.data.code, 'workflow_error')
+  assert.ok(!html.data.error.includes('<html>'), 'an upstream HTML page is never echoed to the browser')
+  videoState.submitMode = 'network'
+  const offline = await call('POST', '/api/videos', { cookie: willa.cookie, withEnv: VIDEO_ENV, body: { prompt: 'An unreachable server' } })
+  assert.equal(offline.status, 502, offline.text)
+  assert.equal(offline.data.code, 'unreachable')
+  videoState.submitMode = 'ok'
+  assert.equal(await rowsFor(), 0, 'failed submissions create no video row')
+  assert.equal(videoState.jobs, jobsAtStart, 'no ComfyUI job was created by the failed submissions')
+
+  // Four failed attempts used four of the five slots; the fifth still reaches ComfyUI and succeeds.
+  const fifth = await call('POST', '/api/videos', { cookie: willa.cookie, withEnv: VIDEO_ENV, body: { prompt: 'The fifth attempt is allowed' } })
+  assert.equal(fifth.status, 202, fifth.text)
+  assert.equal(await rowsFor(), 1)
+  await d1.prepare('DELETE FROM videos WHERE id = ?').bind(fifth.data.video.id).run()
+  const sixth = await call('POST', '/api/videos', { cookie: willa.cookie, withEnv: VIDEO_ENV, body: { prompt: 'The sixth attempt is not' } })
+  assert.equal(sixth.status, 429, sixth.text)
+
+  // Another account has its own allowance.
+  const walterCreated = await call('POST', '/api/videos', { cookie: walter.cookie, withEnv: VIDEO_ENV, body: { prompt: 'Walter’s first video' } })
+  assert.equal(walterCreated.status, 202, walterCreated.text)
+  await d1.prepare('DELETE FROM videos WHERE id = ?').bind(walterCreated.data.video.id).run()
+})
+
+await test('video: a custom workflow fills placeholders once, keeps value types and uses the configured model label', async () => {
+  const wanda = await register('Wanda Workflow', 'wanda-video@example.test', { ip: 'ip-wanda' })
+  const workflow = {
+    6: { class_type: 'CLIPTextEncode', inputs: { text: '{{PROMPT}}', clip: ['38', 0] } },
+    7: { class_type: 'CLIPTextEncode', inputs: { text: 'avoid: {{NEGATIVE}}', clip: ['38', 0] } },
+    3: { class_type: 'KSampler', inputs: { seed: '{{SEED}}', note: 'run-{{SEED}}', steps: 12 } },
+  }
+  const customEnv = {
+    ...VIDEO_ENV,
+    COMFYUI_VIDEO_WORKFLOW: JSON.stringify(workflow),
+    COMFYUI_VIDEO_MODEL: '  Wan  custom  14B  ',
+  }
+  const before = upstream.length
+  const res = await call('POST', '/api/videos', {
+    cookie: wanda.cookie, withEnv: customEnv,
+    body: { prompt: 'A sign that literally says {{SEED}} in the snow', negativePrompt: 'calm', seed: 77 },
+  })
+  assert.equal(res.status, 202, res.text)
+  assert.equal(res.data.video.model, 'Wan custom 14B', 'the configured model label is shown and whitespace is collapsed')
+  const sent = comfyCallsSince(before)[0].body.prompt
+  assert.equal(sent['6'].inputs.text, 'A sign that literally says {{SEED}} in the snow', 'prompt text is not substituted a second time')
+  assert.equal(sent['7'].inputs.text, 'avoid: calm')
+  assert.equal(sent['3'].inputs.seed, 77)
+  assert.equal(sent['3'].inputs.note, 'run-77')
+  assert.equal(sent['50'], undefined, 'the custom workflow is sent as-is, without default nodes')
+  const list = await call('GET', '/api/videos', { cookie: wanda.cookie, withEnv: customEnv })
+  assert.equal(list.data.video.customWorkflow, true)
+  assert.equal(list.data.video.model, 'Wan custom 14B')
+  assert.equal(list.data.video.configured, true)
+  assert.ok(!list.text.includes('comfy-secret-token'))
+})
+
+async function seedVideo(userId, id, status = 'succeeded') {
+  const now = Date.now()
+  const done = status === 'succeeded'
+  await d1.prepare(
+    `INSERT INTO videos (id, user_id, prompt, negative_prompt, seed, model, backend, status, provider_job_id, filename, subfolder, file_type, mime, created_at, updated_at, finished_at)
+     VALUES (?, ?, 'A seed clip', '', 1, 'Wan 2.1 T2V 1.3B', 'comfyui', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    id, userId, status, `job-${id}`, done ? 'clip.mp4' : null, done ? 'video' : null,
+    done ? 'output' : null, done ? 'video/mp4' : null, now, now, done ? now : null,
+  ).run()
+}
+
+await test('video edit plan: owner-only, finished clips only, validated before any provider call', async () => {
+  await seedVideo(vera.user.id, 'edit-vera-0001', 'succeeded')
+  await seedVideo(vera.user.id, 'edit-vera-0002', 'processing')
+  const body = { prompt: 'Make it vertical and warm', durationMs: 3200, width: 832, height: 480 }
+  assert.equal((await call('POST', '/api/videos/edit-vera-0001/edit-plan', { body })).status, 401)
+  assert.equal((await call('POST', '/api/videos/unknown-000001/edit-plan', { cookie: vera.cookie, withEnv: VIDEO_ENV, body })).status, 404)
+  assert.equal((await call('POST', '/api/videos/edit-vera-0001/edit-plan', { cookie: walter.cookie, withEnv: VIDEO_ENV, body })).status, 404, 'another account cannot plan edits for someone else’s clip')
+
+  const before = upstream.length
+  for (const bad of [
+    { ...body, prompt: '   ' },
+    { ...body, prompt: 'x'.repeat(501) },
+    { ...body, prompt: 42 },
+    { ...body, durationMs: 400 },
+    { ...body, durationMs: 130_000 },
+    { ...body, durationMs: '3200' },
+    { ...body, width: 8 },
+    { ...body, height: 9000 },
+    { ...body, width: 832.5 },
+  ]) {
+    const res = await call('POST', '/api/videos/edit-vera-0001/edit-plan', { cookie: vera.cookie, withEnv: VIDEO_ENV, body: bad })
+    assert.equal(res.status, 400, `${JSON.stringify(bad)} → ${res.text}`)
+    assert.ok(['invalid_prompt', 'invalid_clip'].includes(res.data.code), res.text)
+  }
+  const processing = await call('POST', '/api/videos/edit-vera-0002/edit-plan', { cookie: vera.cookie, withEnv: VIDEO_ENV, body })
+  assert.equal(processing.status, 409)
+  assert.equal(processing.data.code, 'not_ready')
+  assert.equal(upstream.length, before, 'none of the refusals called a model')
+
+  // No provider configured: an honest 503 naming the server settings, still no upstream call.
+  const noProvider = await call('POST', '/api/videos/edit-vera-0001/edit-plan', { cookie: vera.cookie, withEnv: { ...VIDEO_ENV, OPENAI_API_KEY: '' }, body })
+  assert.equal(noProvider.status, 503, noProvider.text)
+  assert.equal(noProvider.data.code, 'no_provider')
+  assert.ok(noProvider.data.missing.includes('OPENAI_API_KEY'))
+  assert.match(noProvider.data.error, /OPENAI_API_KEY/)
+  assert.equal(upstream.length, before, 'no provider means no network call')
+})
+
+await test('video edit plan: only the request, duration and size reach the model, and its reply is validated', async () => {
+  const previous = replyText
+  const plan = { trimStartMs: 500, trimEndMs: 3000, aspect: '9:16', filter: 'warm', caption: 'Fresh out of the oven', captionPosition: 'top', speed: 1.5, muted: true, extra: 'x' }
+  replyText = '```json\n' + JSON.stringify(plan) + '\n```'
+  try {
+    const before = upstream.length
+    const res = await call('POST', '/api/videos/edit-vera-0001/edit-plan', {
+      cookie: vera.cookie, withEnv: VIDEO_ENV, ip: 'ip-vera',
+      body: { prompt: 'Vertical, warm, caption Fresh out of the oven', durationMs: 3200, width: 832, height: 480 },
+    })
+    assert.equal(res.status, 200, res.text)
+    assert.deepEqual(res.data.plan, {
+      trimStartMs: 500, trimEndMs: 3000, aspect: '9:16', filter: 'warm', caption: 'Fresh out of the oven',
+      captionPosition: 'top', speed: 1.5, muted: true,
+    })
+    assert.deepEqual(res.data.rejected, [])
+    assert.equal(res.data.model, 'openai:gpt-4o-mini')
+    assert.equal(res.data.modelLabel, 'GPT-4o mini')
+    assert.match(res.headers.get('cache-control') || '', /no-store/)
+
+    const calls = upstream.slice(before).filter((item) => item.url === 'https://api.openai.com/v1/chat/completions')
+    assert.equal(calls.length, 1)
+    assert.equal(upstream.slice(before).filter((item) => item.url.startsWith('https://comfy.sable.test/')).length, 0, 'planning never calls ComfyUI')
+    const sent = JSON.stringify(calls[0].body.messages)
+    assert.match(sent, /Vertical, warm, caption Fresh out of the oven/)
+    assert.match(sent, /Clip duration: 3200 ms/)
+    assert.match(sent, /Frame size: 832x480/)
+    assert.doesNotMatch(sent, /clip\.mp4|video\/mp4|A seed clip|comfy-secret-token/, 'no filename, mime, stored prompt or server secret is sent to the model')
+    assert.equal(calls[0].body.stream, true)
+
+    const auditRow = await d1.prepare('SELECT * FROM audit_logs WHERE user_id = ? AND action = ? ORDER BY created_at DESC LIMIT 1').bind(vera.user.id, 'video.edit_plan').first()
+    assert.equal(auditRow.detail, 'openai:gpt-4o-mini', 'the audit row records the model only')
+    assert.ok(!String(auditRow.detail).includes('Fresh out of the oven'))
+    const videoRow = await d1.prepare('SELECT * FROM videos WHERE id = ?').bind('edit-vera-0001').first()
+    assert.equal(videoRow.status, 'succeeded')
+    assert.equal(videoRow.filename, 'clip.mp4', 'planning never changes the stored video')
+
+    // Unusable values are adjusted, and the adjustments are listed for the page.
+    replyText = JSON.stringify({ aspect: '21:9', filter: 'sepia', speed: 99, caption: 'Hi', trimEndMs: 999_999 })
+    const fixed = await call('POST', '/api/videos/edit-vera-0001/edit-plan', {
+      cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'Make it wide', durationMs: 2000, width: 832, height: 480 },
+    })
+    assert.equal(fixed.status, 200, fixed.text)
+    assert.equal(fixed.data.plan.aspect, 'original')
+    assert.equal(fixed.data.plan.filter, 'none')
+    assert.equal(fixed.data.plan.speed, 4)
+    assert.equal(fixed.data.plan.trimEndMs, 2000)
+    assert.deepEqual(fixed.data.rejected.sort(), ['aspect', 'filter'])
+    assert.equal(fixed.data.plan.caption, 'Hi')
+
+    // A clip whose length the browser has not read yet: durationMs is optional.
+    replyText = JSON.stringify({ trimStartMs: 250, filter: 'cool' })
+    const unknown = await call('POST', '/api/videos/edit-vera-0001/edit-plan', {
+      cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'Cool look', width: 832, height: 480 },
+    })
+    assert.equal(unknown.status, 200, unknown.text)
+    assert.equal(unknown.data.plan.filter, 'cool')
+    assert.equal(unknown.data.plan.trimStartMs, 250)
+    assert.equal(unknown.data.plan.trimEndMs, 120_000)
+    assert.match(JSON.stringify(upstream[upstream.length - 1].body.messages), /Clip duration: not reported yet/)
+  } finally {
+    replyText = previous
+  }
+})
+
+await test('video edit plan: an unusable reply is 502 invalid_plan and each account gets 20 plans per 10 minutes', async () => {
+  const previous = replyText
+  replyText = 'No JSON today, sorry.'
+  try {
+    const before = upstream.length
+    const bad = await call('POST', '/api/videos/edit-vera-0001/edit-plan', {
+      cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'Warm look', durationMs: 2000, width: 832, height: 480 },
+    })
+    assert.equal(bad.status, 502, bad.text)
+    assert.equal(bad.data.code, 'invalid_plan')
+    assert.match(bad.data.error, /did not reply with an edit plan/)
+    assert.equal(upstream.slice(before).filter((item) => item.url.startsWith('https://api.openai.com/')).length, 1)
+  } finally {
+    replyText = previous
+  }
+
+  replyText = JSON.stringify({ filter: 'film' })
+  const yara = await register('Yara Plans', 'yara-video@example.test', { ip: 'ip-yara' })
+  await seedVideo(yara.user.id, 'edit-yara-0001', 'succeeded')
+  try {
+    for (let i = 1; i <= 20; i++) {
+      const res = await call('POST', '/api/videos/edit-yara-0001/edit-plan', {
+        cookie: yara.cookie, withEnv: VIDEO_ENV, ip: 'ip-yara', body: { prompt: `Plan ${i}`, durationMs: 2000, width: 832, height: 480 },
+      })
+      assert.equal(res.status, 200, `plan ${i}: ${res.text}`)
+      if (i === 1) assert.equal(res.data.plan.filter, 'film')
+    }
+    const before = upstream.length
+    const limited = await call('POST', '/api/videos/edit-yara-0001/edit-plan', {
+      cookie: yara.cookie, withEnv: VIDEO_ENV, ip: 'ip-yara', body: { prompt: 'One too many', durationMs: 2000, width: 832, height: 480 },
+    })
+    assert.equal(limited.status, 429, limited.text)
+    assert.ok(limited.headers.get('retry-after'), 'tells the client when to retry')
+    assert.equal(upstream.length, before, 'the limited request never calls the model')
+
+    // Another account has its own allowance.
+    const veraStill = await call('POST', '/api/videos/edit-vera-0001/edit-plan', {
+      cookie: vera.cookie, withEnv: VIDEO_ENV, body: { prompt: 'Film look', durationMs: 2000, width: 832, height: 480 },
+    })
+    assert.equal(veraStill.status, 200, veraStill.text)
+    assert.equal(veraStill.data.plan.filter, 'film')
+  } finally {
+    replyText = previous
+    clearStubs()
+  }
+})
+
+await test('video: confirmed account deletion removes the account’s videos and rate-limit counters', async () => {
+  installComfyStubs()
+  const wren = await register('Wren Watch', 'wren-video@example.test', { ip: 'ip-wren' })
+  const created = await call('POST', '/api/videos', { cookie: wren.cookie, withEnv: VIDEO_ENV, ip: 'ip-wren', body: { prompt: 'A lantern on a quiet street' } })
+  assert.equal(created.status, 202, created.text)
+  const countFor = async (table) => (await d1.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).bind(wren.user.id).first()).n
+  assert.equal(await countFor('videos'), 1)
+  const counter = await d1.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key = ?').bind(`video:create:${wren.user.id}`).first()
+  assert.equal(counter.n, 1)
+  const request = await call('POST', '/api/auth/account/delete-request', { cookie: wren.cookie, ip: 'ip-wren', body: { password: PASSWORD } })
+  assert.equal(request.status, 202, request.text)
+  const token = tokenFromLastEmail('wren-video@example.test', '/confirm-deletion')
+  assert.ok(token)
+  const confirmed = await call('POST', '/api/auth/account/confirm-deletion', { ip: 'ip-wren', body: { token } })
+  assert.equal(confirmed.status, 200, confirmed.text)
+  assert.equal(await countFor('videos'), 0, 'videos are deleted with the account')
+  const counterAfter = await d1.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE ?').bind(`%:${wren.user.id}`).first()
+  assert.equal(counterAfter.n, 0, 'the account’s video counters are deleted with it')
+  assert.equal((await call('GET', '/api/videos', { cookie: wren.cookie })).status, 401)
   clearStubs()
 })
 

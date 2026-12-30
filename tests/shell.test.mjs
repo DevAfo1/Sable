@@ -90,6 +90,31 @@ const SITE_STARTERS = {
   tip: { html: '<form id="tip-form"><input id="bill" type="number"><button>Split</button></form>', css: '', js: '' },
 }
 const siteState = { sites: [], failNext: null }
+// GitHub export + Deployments: the public repositories the dialog lists, the
+// export history the Deployments page shows, and one-shot failures for tests.
+const deployState = {
+  repos: [],
+  deployments: [],
+  github: { configured: true, connected: true, missing: [] },
+  failDeploy: null,
+}
+// Video page: an in-memory ComfyUI job queue. Creating a video returns it as
+// processing; each poll advances it until the job's outcome ("after" polls)
+// turns it into a playable card or a failed one.
+const videoState = {
+  configured: true, missing: [], model: 'Wan 2.1 T2V 1.3B', customWorkflow: false, urlProblem: null, workflowProblem: null,
+  defaultNegative: 'Overexposed, static, blurred details, subtitles, worst quality',
+  videos: [], nextId: 1, outcomes: new Map(), createOutcome: null, failNextCreate: null,
+  // AI edit planning: recorded calls, the reply to hand back and an optional one-shot failure.
+  planCalls: [], planReply: null, planFail: null,
+}
+function videoConfigView() {
+  return {
+    configured: videoState.configured, missing: clone(videoState.missing), model: videoState.model,
+    defaultNegative: videoState.defaultNegative, customWorkflow: videoState.customWorkflow,
+    urlProblem: videoState.urlProblem, workflowProblem: videoState.workflowProblem,
+  }
+}
 
 // Skills: the catalog the server would return, per-conversation enablement, and
 // a message stream whose skill_result waits on a gate so the test can look at
@@ -320,6 +345,115 @@ globalThis.fetch = async (url, options = {}) => {
   match = path.match(/^\/api\/conversations\/([^/]+)\/messages$/)
   if (method === 'POST' && match) return skillStreamResponse(match[1], body)
 
+  // ---- Video stub ----
+  if (method === 'GET' && path === '/api/videos') {
+    return jsonResponse({ videos: clone(videoState.videos), video: videoConfigView() })
+  }
+  if (method === 'POST' && path === '/api/videos') {
+    if (videoState.failNextCreate) {
+      const failure = videoState.failNextCreate
+      videoState.failNextCreate = null
+      return jsonResponse(failure.body, failure.status)
+    }
+    if (!videoState.configured) {
+      return jsonResponse({ error: 'Video generation is not set up on this deployment. The operator needs to set COMFYUI_URL.', code: 'not_configured', missing: clone(videoState.missing) }, 503)
+    }
+    const now = Date.now()
+    const seq = videoState.nextId++
+    const id = `vid-${String(seq).padStart(8, '0')}`
+    const video = {
+      id, prompt: String(body?.prompt || '').trim(), negativePrompt: body?.negativePrompt ?? videoState.defaultNegative,
+      seed: body?.seed ?? 100000 + seq, model: videoState.model, backend: 'comfyui', status: 'processing',
+      error: null, filename: null, mime: null, fileUrl: null, createdAt: now, updatedAt: now, finishedAt: null,
+    }
+    videoState.videos.unshift(video)
+    videoState.outcomes.set(id, videoState.createOutcome || { status: 'succeeded', after: 1, filename: 'ComfyUI_00001_.mp4', mime: 'video/mp4' })
+    videoState.createOutcome = null
+    return jsonResponse({ video: clone(video) }, 202)
+  }
+  match = path.match(/^\/api\/videos\/([^/]+)\/edit-plan$/)
+  if (method === 'POST' && match) {
+    videoState.planCalls.push({ id: match[1], body: clone(body) })
+    const video = videoState.videos.find((item) => item.id === match[1])
+    if (!video) return jsonResponse({ error: 'That video does not exist.' }, 404)
+    if (videoState.planFail) {
+      const failure = videoState.planFail
+      videoState.planFail = null
+      return jsonResponse(failure.body, failure.status)
+    }
+    return jsonResponse(clone(videoState.planReply || {
+      plan: { trimStartMs: 0, trimEndMs: 2000, aspect: 'original', filter: 'none', caption: '', captionPosition: 'bottom', speed: 1, muted: false },
+      rejected: [], model: 'openai:gpt-4o-mini', modelLabel: 'GPT-4o mini',
+    }))
+  }
+  match = path.match(/^\/api\/videos\/([^/]+)\/file$/)
+  if (method === 'GET' && match) {
+    const video = videoState.videos.find((item) => item.id === match[1] && item.status === 'succeeded')
+    if (!video) return jsonResponse({ error: 'This video has no file to play.', code: 'not_ready' }, 409)
+    return new Response('stub-video-bytes', { status: 200, headers: { 'Content-Type': video.mime || 'video/mp4' } })
+  }
+  match = path.match(/^\/api\/videos\/([^/]+)$/)
+  if (match) {
+    const video = videoState.videos.find((item) => item.id === match[1])
+    if (method === 'GET') {
+      if (!video) return jsonResponse({ error: 'That video does not exist.' }, 404)
+      if (video.status === 'processing') {
+        video.polls = (video.polls || 0) + 1
+        const outcome = videoState.outcomes.get(video.id) || { status: 'succeeded', after: 1 }
+        if (outcome.after <= video.polls) {
+          if (outcome.status === 'failed') {
+            video.status = 'failed'
+            video.error = outcome.error || 'ComfyUI could not finish this video.'
+            video.finishedAt = Date.now()
+            video.updatedAt = video.finishedAt
+          } else {
+            video.status = 'succeeded'
+            video.filename = outcome.filename || 'ComfyUI_00001_.mp4'
+            video.mime = outcome.mime || 'video/mp4'
+            video.fileUrl = `/api/videos/${video.id}/file`
+            video.finishedAt = Date.now()
+            video.updatedAt = video.finishedAt
+          }
+        }
+      }
+      return jsonResponse({ video: clone(video) })
+    }
+    if (method === 'DELETE') {
+      if (!video) return jsonResponse({ error: 'That video does not exist.' }, 404)
+      videoState.videos = videoState.videos.filter((item) => item.id !== video.id)
+      return jsonResponse({ ok: true })
+    }
+  }
+
+  // ---- GitHub export / Deployments stub ----
+  if (method === 'GET' && path === '/api/repos') return jsonResponse({ repositories: clone(deployState.repos) })
+  if (method === 'GET' && path === '/api/deployments') {
+    return jsonResponse({ deployments: clone(deployState.deployments), github: clone(deployState.github) })
+  }
+  match = path.match(/^\/api\/sites\/([^/]+)\/deploy$/)
+  if (method === 'POST' && match) {
+    const site = siteState.sites.find((item) => item.id === match[1])
+    if (!site) return jsonResponse({ error: 'That site does not exist.' }, 404)
+    if (deployState.failDeploy) {
+      const failure = deployState.failDeploy
+      deployState.failDeploy = null
+      return jsonResponse(failure.body, failure.status)
+    }
+    const repo = String(body?.repo || '')
+    const folder = String(body?.path || '')
+    const seq = deployState.deployments.length + 1
+    const [repoOwner, repoName] = repo.split('/')
+    const commitSha = `abc${String(seq).padStart(4, '0')}`.padEnd(40, '0')
+    const deployment = {
+      id: `dep-${String(seq).padStart(8, '0')}`, siteId: site.id, siteName: site.name, repoOwner, repoName,
+      fullName: repo, branch: 'main', path: folder, commitSha,
+      // Real time, like the API: an export always lands after the save that preceded it.
+      commitUrl: `https://github.com/${repo}/commit/${commitSha}`, createdAt: Date.now(),
+    }
+    deployState.deployments.unshift(deployment)
+    return jsonResponse({ deployment: clone(deployment), site: siteView(site) }, 201)
+  }
+
   // ---- Sites API stub ----
   if (method === 'GET' && path === '/api/sites/templates') return jsonResponse({ templates: clone(SITE_TEMPLATES) })
   if (method === 'GET' && path === '/api/sites') {
@@ -478,10 +612,10 @@ document.body.appendChild(workspace)
 
 /* ---------------------------------- Tests --------------------------------- */
 
-await test('shell: nav lists Buffy, Chat, Code, Sites, Projects, Models, Integrations, Settings; Code is current', async () => {
+await test('shell: nav lists Buffy, Chat, Code, Sites, Deployments, Video, Projects, Models, Integrations, Settings; Code is current', async () => {
   const links = [...document.querySelectorAll('.side-link')]
-  assert.deepEqual(links.map((link) => link.getAttribute('href')), ['/app/buffy', '/app/chat', '/app/code', '/app/sites', '/app/projects', '/app/models', '/app/integrations', '/app/settings'])
-  assert.deepEqual(links.map((link) => link.textContent.trim()), ['Buffy', 'Chat', 'Code', 'Sites', 'Projects', 'Models', 'Integrations', 'Settings'])
+  assert.deepEqual(links.map((link) => link.getAttribute('href')), ['/app/buffy', '/app/chat', '/app/code', '/app/sites', '/app/deployments', '/app/video', '/app/projects', '/app/models', '/app/integrations', '/app/settings'])
+  assert.deepEqual(links.map((link) => link.textContent.trim()), ['Buffy', 'Chat', 'Code', 'Sites', 'Deployments', 'Video', 'Projects', 'Models', 'Integrations', 'Settings'])
   const code = document.querySelector('.side-link[href="/app/code"]')
   assert.ok(code.classList.contains('active'))
   assert.equal(code.getAttribute('aria-current'), 'page')
@@ -584,7 +718,7 @@ await test('panel "More" opens the expanded menu with Pin, Archive, Rename, Copy
   assert.ok(menu, 'expanded menu is in the document')
   assert.equal(menu.getAttribute('role'), 'menu')
   assert.equal(menu.getAttribute('aria-label'), 'Actions for Launch budget and invite list')
-  assert.deepEqual(menuLabels(), ['Unpin', 'Archive', 'Rename', 'Copy full transcript', 'Delete conversation'])
+  assert.deepEqual(menuLabels(), ['Unpin', 'Archive', 'Rename', 'Copy full transcript', 'Export transcript…', 'Delete conversation'])
   assert.equal(rowFor('c-code').classList.contains('panel-open'), false, 'swipe panel closes when the menu opens')
   assert.equal(row.querySelector('.recent-more').getAttribute('aria-expanded'), 'true')
   assert.equal(document.activeElement, menuItem('Unpin'), 'first menu item receives focus')
@@ -603,7 +737,7 @@ await test('the hover "more" button toggles the menu; right-click and keyboard C
   more.click()
   await flush(30)
   assert.ok(document.querySelector('.recent-menu'))
-  assert.deepEqual(menuLabels(), ['Pin to top', 'Archive', 'Rename', 'Copy full transcript', 'Delete conversation'])
+  assert.deepEqual(menuLabels(), ['Pin to top', 'Archive', 'Rename', 'Copy full transcript', 'Export transcript…', 'Delete conversation'])
   more.click() // the button is outside the menu, so the outside-press/click closes it first
   await flush(30)
   const openAgain = document.querySelector('.recent-menu')
@@ -832,7 +966,7 @@ await test('command palette searches conversations, skips archived ones and labe
   assert.ok(palette, 'Cmd/Ctrl+K opens the palette')
   const input = palette.querySelector('input')
   assert.equal(document.activeElement, input, 'search input receives focus')
-  assert.deepEqual([...palette.querySelectorAll('.palette-item .title')].map((el) => el.textContent), ['Buffy', 'Chat', 'Code', 'Sites', 'Projects', 'Models', 'Integrations', 'Settings'])
+  assert.deepEqual([...palette.querySelectorAll('.palette-item .title')].map((el) => el.textContent), ['Buffy', 'Chat', 'Code', 'Sites', 'Deployments', 'Video', 'Projects', 'Models', 'Integrations', 'Settings'])
 
   calls.length = 0
   input.value = 'a'
@@ -1943,6 +2077,8 @@ await test('workbench: "Import from GitHub" opens the browser, and a picked file
 
 const { createSiteBuilder, siteHasUnpublishedChanges } = await import('../public/js/site-builder.js')
 const { sitesPage, siteBuilderPage } = await import('../public/js/pages/sites.js')
+const { deploymentsPage } = await import('../public/js/pages/deployments.js')
+const { deployPathProblem } = await import('../public/js/site-builder.js')
 
 function typeInto(el, value) {
   el.value = value
@@ -1960,9 +2096,14 @@ function makeSite(overrides = {}) {
 /** A builder backed by an in-memory stand-in for the Sites API, mirroring its publish rules. */
 function mountBuilder({
   site = makeSite(), autoSaveMs = 0, failSave = false, failPublish = false, failUnpublish = false, askUnpublish = null,
+  listRepos = null, onDeploy = null, lastDeployment = null,
 } = {}) {
-  const log = { save: [], publish: 0, unpublish: 0 }
+  const log = { save: [], publish: 0, unpublish: 0, deploy: [], listRepos: 0 }
   let slugSeq = 0
+  // Saving moves updated_at forward in real time, as the API does, so the
+  // "saved after the last export" note can be tested against a real timestamp.
+  let updatedAt = site.updatedAt ?? 2
+  const tick = () => (updatedAt = Math.max(Date.now(), updatedAt + 1))
   let stored = {
     ...site,
     slug: site.slug || null,
@@ -1983,21 +2124,33 @@ function mountBuilder({
     url: stored.snapshot ? stored.url : null, publishedName: stored.snapshot?.name ?? null,
     publishedAt: stored.snapshot ? stored.publishedAt : null,
     hasUnpublishedChanges: stored.snapshot ? !unchangedSincePublish() : false,
-    createdAt: 1, updatedAt: 2,
+    createdAt: 1, updatedAt,
   })
   const builder = createSiteBuilder({
     site: view(),
     autoSaveMs,
     askUnpublish,
+    lastDeployment,
+    listRepos: listRepos
+      ? async () => { log.listRepos += 1; return listRepos() }
+      : null,
+    onDeploy: onDeploy
+      ? async ({ repo, path }) => {
+        log.deploy.push({ repo, path })
+        return onDeploy({ repo, path }, view())
+      }
+      : null,
     onSave: async (payload) => {
       log.save.push({ ...payload })
       if (failSave) throw new Error('The site could not be saved right now.')
       stored = { ...stored, name: payload.name.replace(/\s+/g, ' ').trim(), html: payload.html, css: payload.css, js: payload.js }
+      tick()
       return view()
     },
     onPublish: async () => {
       log.publish += 1
       if (failPublish) throw new Error('The site could not be published right now.')
+      tick()
       if (!stored.slug) {
         slugSeq += 1
         stored.slug = `slug${String(slugSeq).padStart(8, '0')}`
@@ -2405,6 +2558,389 @@ await test('site builder page: loads a site, saves and publishes through the API
   }
 })
 
+/* ------------------------------ GitHub export ----------------------------- */
+
+await test('deploy path helper: empty means the repository root, and bad folders are refused with a plain reason', async () => {
+  assert.equal(deployPathProblem(''), '')
+  assert.equal(deployPathProblem('   '), '')
+  assert.equal(deployPathProblem('my-site'), '')
+  assert.equal(deployPathProblem('docs/v2/site'), '')
+  assert.match(deployPathProblem('/leading'), /Do not start or end/)
+  assert.match(deployPathProblem('trailing/'), /Do not start or end/)
+  assert.match(deployPathProblem('a//b'), /single slashes/)
+  assert.match(deployPathProblem('.'), /“\.” or “\.\.”/)
+  assert.match(deployPathProblem('a/../b'), /“\.” or “\.\.”/)
+  assert.match(deployPathProblem('a\\b'), /backslashes or control characters/)
+  assert.match(deployPathProblem('x'.repeat(201)), /200 characters/)
+  assert.match(deployPathProblem('a'.repeat(101)), /at most 100 characters/)
+})
+
+await test('site builder: export dialog lists public repos, validates the folder, saves first and shows the exported commit', async () => {
+  const repos = [{ fullName: 'tobi/notes' }, { fullName: 'tobi/portfolio' }]
+  const deployments = []
+  const { builder, log } = mountBuilder({
+    site: makeSite({ name: 'Fieldnotes', html: '<h1>Hi</h1>' }),
+    listRepos: async () => repos,
+    onDeploy: async ({ repo, path }) => {
+      const [repoOwner, repoName] = repo.split('/')
+      const deployment = {
+        id: `dep-${deployments.length + 1}`, siteId: 'site-00000001', siteName: 'Fieldnotes', repoOwner, repoName,
+        fullName: repo, branch: 'main', path, commitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+        commitUrl: `https://github.com/${repo}/commit/abcdef1234567890abcdef1234567890abcdef12`, createdAt: Date.now(),
+      }
+      deployments.push(deployment)
+      return { ...deployment }
+    },
+  })
+  const dialog = () => document.querySelector('.modal-overlay')
+  try {
+    const exportBtn = builder.elements.export
+    assert.ok(exportBtn, 'the export button is present when onDeploy is supplied')
+    assert.equal(exportBtn.textContent.trim(), 'Export to GitHub')
+    assert.equal(builder.elements.exportRow.hidden, true, 'no export row before the first export')
+    assert.equal(builder.getLastDeployment(), null)
+
+    // Opening the dialog loads repositories; the first is preselected and submit unlocks.
+    exportBtn.click()
+    await waitFor(() => dialog()?.querySelector('#sb-export-repo') && !dialog().querySelector('#sb-export-repo').disabled, 'the repository list to load')
+    const select = () => dialog().querySelector('#sb-export-repo')
+    const pathInput = () => dialog().querySelector('#sb-export-path')
+    const submit = () => dialog().querySelector('#sb-export-submit')
+    assert.deepEqual([...select().options].map((option) => option.value), ['tobi/notes', 'tobi/portfolio'])
+    assert.equal(select().value, 'tobi/notes')
+    assert.equal(pathInput().value, '', 'no folder is remembered before the first export')
+    assert.equal(submit().disabled, false)
+    assert.match(dialog().querySelector('#sb-export-summary').textContent, /tobi\/notes on its default branch/)
+    assert.match(dialog().textContent, /replaces any index\.html, styles\.css and app\.js already in that folder/)
+    assert.match(dialog().textContent, /does not turn on GitHub Pages/)
+
+    // Choosing another repository and folder updates the summary.
+    select().value = 'tobi/portfolio'
+    select().dispatchEvent(new window.Event('change', { bubbles: true }))
+    typeInto(pathInput(), 'fieldnotes')
+    assert.match(dialog().querySelector('#sb-export-summary').textContent, /tobi\/portfolio\/fieldnotes/)
+    assert.ok(pathInput().value === 'fieldnotes' && !pathInput().disabled, 'the folder field stays editable')
+
+    // A bad folder is refused inside the dialog without saving or exporting.
+    typeInto(pathInput(), '../escape')
+    submit().click()
+    await flush(10)
+    assert.equal(dialog().querySelector('#sb-export-error').hidden, false)
+    assert.match(dialog().querySelector('#sb-export-error').textContent, /“\.” or “\.\.”/)
+    assert.equal(log.deploy.length, 0)
+    assert.equal(log.save.length, 0, 'nothing is saved when the folder itself is invalid')
+
+    // A valid folder: pending edits are saved first, then the deploy runs with the chosen repo and folder.
+    typeInto(builder.elements.editor, '<h1>Exported</h1>')
+    typeInto(pathInput(), 'fieldnotes')
+    submit().click()
+    await waitFor(() => !dialog(), 'the dialog to close after a successful export')
+    assert.equal(log.save.length, 1, 'the draft was saved before exporting')
+    assert.equal(log.save[0].html, '<h1>Exported</h1>')
+    assert.deepEqual(log.deploy, [{ repo: 'tobi/portfolio', path: 'fieldnotes' }])
+    assert.equal(log.listRepos, 1, 'the repository list is loaded once per dialog open')
+
+    // The builder shows where it went and links to the exact commit, opening in a new tab safely.
+    const row = builder.elements.exportRow
+    assert.equal(row.hidden, false)
+    assert.match(row.textContent, /Exported/)
+    assert.match(row.textContent, /tobi\/portfolio\/fieldnotes/)
+    const link = row.querySelector('#sb-export-link')
+    assert.equal(link.getAttribute('href'), 'https://github.com/tobi/portfolio/commit/abcdef1234567890abcdef1234567890abcdef12')
+    assert.equal(link.getAttribute('target'), '_blank')
+    assert.equal(link.getAttribute('rel'), 'noopener noreferrer')
+    assert.match(row.textContent, /main @ abcdef1/)
+    assert.equal(row.querySelector('.sb-live-pending'), null, 'no “saved since export” note straight after the export')
+    assert.equal(builder.getLastDeployment().fullName, 'tobi/portfolio')
+    assert.match(document.querySelector('#toasts').textContent, /Exported to tobi\/portfolio\/fieldnotes\./)
+
+    // Saving afterwards flags the row so the person knows the commit is behind.
+    await flush(5)
+    typeInto(builder.elements.editor, '<h1>Changed later</h1>')
+    builder.elements.save.click()
+    await waitFor(() => builder.elements.status.textContent === 'Saved', 'the save to finish')
+    assert.match(row.querySelector('.sb-live-pending').textContent, /saved after this export/i)
+
+    // Reopening the dialog defaults to the repository last used and remembers the folder.
+    exportBtn.click()
+    await waitFor(() => dialog()?.querySelector('#sb-export-repo') && !dialog().querySelector('#sb-export-repo').disabled, 'the repository list to load again')
+    assert.equal(log.listRepos, 2, 'the list is fetched again for a new dialog')
+    assert.equal(dialog().querySelector('#sb-export-repo').value, 'tobi/portfolio')
+    assert.equal(dialog().querySelector('#sb-export-path').value, 'fieldnotes')
+    dialog().querySelector('#sb-export-cancel').click()
+    assert.equal(dialog(), null, 'Cancel closes the dialog without exporting')
+    assert.equal(log.deploy.length, 1)
+  } finally {
+    document.querySelector('.modal-overlay')?.remove()
+    builder.destroy()
+    builder.el.remove()
+  }
+})
+
+await test('site builder: export errors stay in the dialog, and no export button appears without an onDeploy callback', async () => {
+  // Without onDeploy there is no button and exportGithub() does nothing.
+  const plain = mountBuilder({ site: makeSite() })
+  try {
+    assert.equal(plain.builder.elements.export, null)
+    assert.equal(plain.builder.el.querySelector('#sb-export-btn'), null)
+    assert.equal(plain.builder.exportGithub(), null)
+    assert.equal(document.querySelector('.modal-overlay'), null)
+  } finally {
+    plain.builder.destroy()
+    plain.builder.el.remove()
+  }
+
+  // Repositories that cannot be loaded: the dialog stays open, shows the reason and keeps submit off.
+  const unconnected = mountBuilder({
+    onDeploy: async () => ({ id: 'never' }),
+    listRepos: async () => {
+      const error = new Error('Connect GitHub on the Integrations page first, then try again.')
+      error.status = 409
+      error.data = { code: 'not_connected' }
+      throw error
+    },
+  })
+  try {
+    unconnected.builder.elements.export.click()
+    await waitFor(() => document.querySelector('#sb-export-error') && !document.querySelector('#sb-export-error').hidden, 'the repository load error')
+    assert.match(document.querySelector('#sb-export-error').textContent, /Connect GitHub on the Integrations page first/)
+    assert.equal(document.querySelector('#sb-export-submit').disabled, true)
+    assert.equal(unconnected.log.deploy.length, 0)
+    document.querySelector('#sb-export-cancel').click()
+    assert.equal(document.querySelector('.modal-overlay'), null)
+  } finally {
+    document.querySelector('.modal-overlay')?.remove()
+    unconnected.builder.destroy()
+    unconnected.builder.el.remove()
+  }
+
+  // No public repositories: says so plainly and keeps submit off.
+  const empty = mountBuilder({ onDeploy: async () => ({ id: 'never' }), listRepos: async () => [] })
+  try {
+    empty.builder.elements.export.click()
+    await waitFor(() => document.querySelector('#sb-export-error') && !document.querySelector('#sb-export-error').hidden, 'the empty repository message')
+    assert.match(document.querySelector('#sb-export-error').textContent, /No public repositories found on your GitHub account/)
+    assert.equal(document.querySelector('#sb-export-submit').disabled, true)
+    document.querySelector('#sb-export-cancel').click()
+  } finally {
+    document.querySelector('.modal-overlay')?.remove()
+    empty.builder.destroy()
+    empty.builder.el.remove()
+  }
+
+  // A push that fails: the dialog stays open with the server's message, re-enables submit, and the row stays hidden.
+  let fail = true
+  const deploying = mountBuilder({
+    site: makeSite({ name: 'Fieldnotes' }),
+    listRepos: async () => [{ fullName: 'tobi/notes' }],
+    onDeploy: async ({ repo, path }) => {
+      if (fail) {
+        const error = new Error('GitHub would not accept the commit. The branch may have moved while you were editing, or a branch rule blocked the push. Reload and export again.')
+        error.status = 409
+        error.data = { code: 'conflict' }
+        throw error
+      }
+      return {
+        id: 'dep-ok', siteId: 'site-00000001', siteName: 'Fieldnotes', repoOwner: 'tobi', repoName: 'notes', fullName: repo,
+        branch: 'main', path, commitSha: 'ffffffffffffffffffffffffffffffffffffffff',
+        commitUrl: `https://github.com/${repo}/commit/${'f'.repeat(40)}`, createdAt: Date.now(),
+      }
+    },
+  })
+  try {
+    deploying.builder.elements.export.click()
+    await waitFor(() => document.querySelector('#sb-export-repo') && !document.querySelector('#sb-export-repo').disabled, 'repos to load')
+    document.querySelector('#sb-export-submit').click()
+    await waitFor(() => document.querySelector('#sb-export-error') && !document.querySelector('#sb-export-error').hidden, 'the failed push to report')
+    assert.match(document.querySelector('#sb-export-error').textContent, /branch may have moved/)
+    assert.equal(document.querySelector('#sb-export-submit').disabled, false, 'the person can try again without reopening the dialog')
+    assert.equal(document.querySelector('#sb-export-submit').textContent.trim(), 'Push to GitHub')
+    assert.equal(deploying.builder.elements.exportRow.hidden, true, 'a failed push leaves no export row')
+
+    // Trying again in the same dialog succeeds and closes it.
+    fail = false
+    document.querySelector('#sb-export-submit').click()
+    await waitFor(() => !document.querySelector('.modal-overlay'), 'the dialog to close on the retry')
+    assert.equal(deploying.builder.elements.exportRow.hidden, false)
+    assert.equal(deploying.log.deploy.length, 2)
+  } finally {
+    document.querySelector('.modal-overlay')?.remove()
+    deploying.builder.destroy()
+    deploying.builder.el.remove()
+  }
+})
+
+await test('site builder: a previous export is shown on load, and the dialog defaults to that repository and folder', async () => {
+  const previous = {
+    id: 'dep-old', siteId: 'site-00000001', siteName: 'Fieldnotes', repoOwner: 'tobi', repoName: 'notes', fullName: 'tobi/notes',
+    branch: 'main', path: 'old-folder', commitSha: '9999999999999999999999999999999999999999',
+    commitUrl: 'https://github.com/tobi/notes/commit/9999999999999999999999999999999999999999', createdAt: 1,
+  }
+  const { builder } = mountBuilder({
+    site: makeSite({ updatedAt: 2 }),
+    lastDeployment: previous,
+    listRepos: async () => [{ fullName: 'tobi/alpha' }, { fullName: 'tobi/notes' }],
+    onDeploy: async () => previous,
+  })
+  try {
+    const row = builder.elements.exportRow
+    assert.equal(row.hidden, false, 'the last export is visible straight away')
+    assert.equal(row.querySelector('#sb-export-link').textContent.trim(), 'tobi/notes/old-folder')
+    assert.match(row.textContent, /main @ 9999999/)
+    assert.match(row.querySelector('.sb-live-pending').textContent, /saved after this export/i, 'a site edited since the export is flagged')
+
+    builder.elements.export.click()
+    await waitFor(() => document.querySelector('#sb-export-repo') && !document.querySelector('#sb-export-repo').disabled, 'repos to load')
+    assert.equal(document.querySelector('#sb-export-repo').value, 'tobi/notes', 'the last repository is preselected when it still exists')
+    assert.equal(document.querySelector('#sb-export-path').value, 'old-folder', 'the last folder is remembered')
+    document.querySelector('#sb-export-cancel').click()
+  } finally {
+    document.querySelector('.modal-overlay')?.remove()
+    builder.destroy()
+    builder.el.remove()
+  }
+})
+
+await test('site builder page: Export to GitHub goes through the deploy API, survives a failed push, and reloads the last export', async () => {
+  siteState.sites = []
+  deployState.repos = [{ fullName: 'tobi/fieldnotes-site' }]
+  deployState.deployments = []
+  deployState.github = { configured: true, connected: true, missing: [] }
+  deployState.failDeploy = null
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const dialog = () => document.querySelector('.modal-overlay')
+  try {
+    const created = await (await fetch('/api/sites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ template: 'landing', name: 'Fieldnote page' }) })).json()
+    const id = created.site.id
+    host.appendChild(await siteBuilderPage({ id }))
+    const $ = (selector) => host.querySelector(selector)
+    assert.ok($('#sb-export-btn'), 'the builder page passes onDeploy, so the export button shows')
+    assert.equal($('#sb-export').hidden, true)
+
+    // Pending edits are saved first; a refused push keeps the dialog open and records nothing.
+    typeInto($('#sb-editor'), '<h1>Ready to push</h1>')
+    $('#sb-export-btn').click()
+    await waitFor(() => dialog()?.querySelector('#sb-export-repo') && !dialog().querySelector('#sb-export-repo').disabled, 'the dialog to load repositories')
+    assert.deepEqual([...dialog().querySelectorAll('#sb-export-repo option')].map((option) => option.value), ['tobi/fieldnotes-site'])
+    deployState.failDeploy = {
+      status: 409,
+      body: { error: 'GitHub would not accept the commit. The branch may have moved while you were editing, or a branch rule blocked the push. Reload and export again.', code: 'conflict' },
+    }
+    dialog().querySelector('#sb-export-submit').click()
+    await waitFor(() => dialog()?.querySelector('#sb-export-error') && !dialog().querySelector('#sb-export-error').hidden, 'the push error to appear')
+    assert.match(dialog().querySelector('#sb-export-error').textContent, /branch may have moved/)
+    assert.equal(deployState.deployments.length, 0)
+    assert.equal(siteState.sites[0].html, '<h1>Ready to push</h1>', 'pending edits were saved before the push was attempted')
+    assert.equal($('#sb-export').hidden, true, 'a failed push leaves no export row')
+
+    // Retry with a folder: the export succeeds, the dialog closes, and the row links to the new commit.
+    typeInto(dialog().querySelector('#sb-export-path'), 'fieldnotes')
+    dialog().querySelector('#sb-export-submit').click()
+    await waitFor(() => !dialog(), 'the dialog to close after the export')
+    assert.equal(deployState.deployments.length, 1)
+    const dep = deployState.deployments[0]
+    assert.equal(dep.path, 'fieldnotes')
+    assert.equal(dep.fullName, 'tobi/fieldnotes-site')
+    const deployCalls = calls.filter((item) => item.method === 'POST' && item.path === `/api/sites/${id}/deploy`)
+    assert.equal(deployCalls.length, 2)
+    assert.deepEqual(deployCalls.at(-1).body, { repo: 'tobi/fieldnotes-site', path: 'fieldnotes' })
+    const row = $('#sb-export')
+    assert.equal(row.hidden, false)
+    assert.equal(row.querySelector('#sb-export-link').getAttribute('href'), dep.commitUrl)
+    assert.match(row.textContent, /tobi\/fieldnotes-site\/fieldnotes/)
+    assert.match(document.querySelector('#toasts').textContent, /Exported to tobi\/fieldnotes-site\/fieldnotes\./)
+
+    // Opening the builder again shows the same export from /api/deployments.
+    host.replaceChildren(await siteBuilderPage({ id }))
+    assert.equal(host.querySelector('#sb-export').hidden, false)
+    assert.equal(host.querySelector('#sb-export-link').getAttribute('href'), dep.commitUrl)
+    assert.equal(host.querySelector('#sb-export').querySelector('.sb-live-pending'), null)
+  } finally {
+    dialog()?.remove()
+    host.remove()
+    siteState.sites = []
+    deployState.deployments = []
+    deployState.repos = []
+    deployState.failDeploy = null
+  }
+})
+
+await test('deployments page: honest setup cards, the export list with commit links, and the empty state', async () => {
+  const makeDeployment = (overrides = {}) => ({
+    id: 'dep-00000001', siteId: 'site-00000001', siteName: 'Fieldnotes', repoOwner: 'tobi', repoName: 'notes',
+    fullName: 'tobi/notes', branch: 'main', path: 'fieldnotes',
+    commitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+    commitUrl: 'https://github.com/tobi/notes/commit/abcdef1234567890abcdef1234567890abcdef12', createdAt: Date.now() - 60_000, ...overrides,
+  })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  try {
+    // Not configured: names the missing server settings, keeps honest history, and stays on the Deployments nav item.
+    deployState.deployments = [makeDeployment()]
+    deployState.github = { configured: false, connected: false, missing: ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY'] }
+    host.replaceChildren(await deploymentsPage())
+    const setup = host.querySelector('#deploy-setup')
+    assert.ok(setup, 'a setup card explains what is missing')
+    assert.match(setup.textContent, /not set up on this deployment/)
+    for (const name of ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY']) assert.ok(setup.querySelector('code') && setup.textContent.includes(name), `${name} is named`)
+    assert.equal(host.querySelectorAll('.deploy-card').length, 1, 'past exports are still listed')
+    const navItem = host.querySelector('.side-link[href="/app/deployments"]')
+    assert.ok(navItem.classList.contains('active'), 'the Deployments nav item is current')
+    assert.equal(navItem.getAttribute('aria-current'), 'page')
+
+    // Configured but not connected: a card linking to Integrations, and no export button or fake data.
+    deployState.github = { configured: true, connected: false, missing: [] }
+    deployState.deployments = []
+    host.replaceChildren(await deploymentsPage())
+    assert.match(host.querySelector('#deploy-setup').textContent, /Connect GitHub to export a site/)
+    assert.equal(host.querySelector('#deploy-setup a').getAttribute('href'), '/app/integrations')
+    assert.ok(host.querySelector('#deployments-empty'), 'with no history the empty state shows below the setup card')
+    assert.equal(host.querySelector('#deploy-list'), null)
+
+    // Connected with exports: each card names the site, target, branch and commit, with safe links.
+    deployState.github = { configured: true, connected: true, missing: [] }
+    const first = makeDeployment()
+    const second = makeDeployment({
+      id: 'dep-2', siteId: 'site-2', siteName: 'Portfolio', fullName: 'tobi/portfolio', repoOwner: 'tobi', repoName: 'portfolio',
+      path: '', commitSha: '1234567890abcdef1234567890abcdef12345678',
+      commitUrl: 'https://github.com/tobi/portfolio/commit/1234567890abcdef1234567890abcdef12345678', branch: 'trunk', createdAt: Date.now() - 120_000,
+    })
+    deployState.deployments = [first, second]
+    host.replaceChildren(await deploymentsPage())
+    assert.equal(host.querySelector('#deploy-setup'), null)
+    const cards = [...host.querySelectorAll('.deploy-card')]
+    assert.equal(cards.length, 2)
+    assert.match(cards[0].textContent, /Fieldnotes/)
+    assert.match(cards[0].textContent, /tobi\/notes\/fieldnotes/)
+    assert.match(cards[0].textContent, /main/)
+    const commit = cards[0].querySelector('a.deploy-commit')
+    assert.equal(commit.getAttribute('href'), first.commitUrl)
+    assert.equal(commit.getAttribute('target'), '_blank')
+    assert.equal(commit.getAttribute('rel'), 'noopener noreferrer')
+    assert.match(commit.textContent, /abcdef1/)
+    const builderLink = cards[0].querySelector('a[href="/app/sites/site-00000001"]')
+    assert.ok(builderLink && builderLink.hasAttribute('data-link'), 'the site name links to the builder as an SPA link')
+    assert.ok(cards[0].querySelector(`a[href="${first.commitUrl}"][target="_blank"]`), 'there is an “Open commit on GitHub” link')
+    assert.match(cards[1].textContent, /tobi\/portfolio/)
+    assert.match(cards[1].textContent, /trunk/)
+    assert.equal(cards[1].querySelector('.deploy-mono').textContent, 'tobi/portfolio', 'an empty folder shows just the repository')
+
+    // Empty history: a clear next step to Sites, and the page says plainly what it does not do.
+    deployState.deployments = []
+    host.replaceChildren(await deploymentsPage())
+    assert.ok(host.querySelector('#deployments-empty'))
+    assert.match(host.querySelector('#deployments-empty').textContent, /No exports yet/)
+    assert.equal(host.querySelector('#deployments-empty a').getAttribute('href'), '/app/sites')
+    assert.equal(host.querySelector('#deploy-list'), null)
+    assert.match(host.textContent, /never deletes, rolls back or force-pushes/)
+  } finally {
+    host.remove()
+    deployState.deployments = []
+    deployState.github = { configured: true, connected: true, missing: [] }
+  }
+})
+
 await test('skills: picker shows availability, toggles save per conversation and roll back on failure, calls stream and stay in history', async () => {
   calls.length = 0
   skillState.failSkillsPatch = false
@@ -2618,6 +3154,714 @@ await test('skills: a new chat carries switched-on skills into the conversation 
       skillState.skills.delete(conv.id)
       skillState.sessions.delete(conv.id)
     }
+  }
+})
+
+/* ---------------------------------- Video --------------------------------- */
+
+const { videoPage, formatElapsed } = await import('../public/js/pages/video.js')
+
+function resetVideoState() {
+  videoState.configured = true
+  videoState.missing = []
+  videoState.model = 'Wan 2.1 T2V 1.3B'
+  videoState.customWorkflow = false
+  videoState.urlProblem = null
+  videoState.workflowProblem = null
+  videoState.videos = []
+  videoState.outcomes = new Map()
+  videoState.createOutcome = null
+  videoState.failNextCreate = null
+  videoState.planCalls = []
+  videoState.planReply = null
+  videoState.planFail = null
+}
+
+await test('video page: honest setup cards for missing or broken ComfyUI settings, with the Video nav item current', async () => {
+  assert.equal(formatElapsed(0), '0s')
+  assert.equal(formatElapsed(65_000), '1m 5s')
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  try {
+    resetVideoState()
+    videoState.configured = false
+    videoState.missing = ['COMFYUI_URL']
+    host.replaceChildren(await videoPage({ pollMs: 20 }))
+    const setup = host.querySelector('#video-setup')
+    assert.ok(setup, 'a setup card exists when ComfyUI is not configured')
+    assert.match(setup.textContent, /Video generation is not set up on this deployment/)
+    assert.ok([...setup.querySelectorAll('code')].some((code) => code.textContent === 'COMFYUI_URL'), 'the missing server setting is named')
+    assert.match(setup.textContent, /free and open-source/)
+    assert.equal(host.querySelector('#video-form').hidden, true, 'the generator form is hidden until the server is configured')
+    assert.equal(host.querySelector('#videos-empty').hidden, false)
+    assert.equal(host.querySelector('#video-list').hidden, true)
+    assert.equal(host.querySelector('#video-setup-host').contains(setup), true, 'the setup card sits in its own host above the form')
+    const nav = host.querySelector('.side-link[href="/app/video"]')
+    assert.ok(nav.classList.contains('active'), 'the Video nav item is current')
+    assert.equal(nav.getAttribute('aria-current'), 'page')
+    assert.equal(host.querySelector('.topbar-title').textContent, 'Video')
+    assert.equal(host.querySelector('.topbar-sub').textContent, 'Text-to-video on your ComfyUI server')
+
+    // A URL that is present but unusable is explained instead of being hidden.
+    videoState.missing = []
+    videoState.urlProblem = 'COMFYUI_URL must start with http:// or https://.'
+    host.replaceChildren(await videoPage({ pollMs: 20 }))
+    assert.match(host.querySelector('#video-setup').textContent, /ComfyUI setting needs fixing: COMFYUI_URL must start with http:\/\/ or https:\/\//)
+    // A broken custom workflow is named too, and no sample video is shown.
+    videoState.urlProblem = null
+    videoState.workflowProblem = 'COMFYUI_VIDEO_WORKFLOW is not valid ComfyUI API-format workflow JSON.'
+    host.replaceChildren(await videoPage({ pollMs: 20 }))
+    assert.match(host.querySelector('#video-setup').textContent, /workflow setting needs fixing/)
+    assert.equal(host.querySelectorAll('.video-card').length, 0, 'nothing is simulated while video generation is unavailable')
+  } finally {
+    host.remove()
+    resetVideoState()
+  }
+})
+
+await test('video page: generates one video through the API, polls it to a playable card, reuses settings and removes after confirmation', async () => {
+  resetVideoState()
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const promptText = 'A paper lantern drifting over a river at dusk'
+  try {
+    host.replaceChildren(await videoPage({ pollMs: 30 }))
+    const $ = (selector) => host.querySelector(selector)
+    assert.equal($('#video-setup'), null)
+    assert.equal($('#video-form').hidden, false)
+    assert.equal($('#video-options').open, false, 'options start collapsed')
+    assert.equal($('#video-negative').value, videoState.defaultNegative, 'the negative prompt is prefilled with the Wan default')
+    assert.equal($('#videos-empty').hidden, false)
+    assert.equal($('#video-list').hidden, true)
+    assert.match(host.querySelector('.video-form-hint').textContent, /Wan 2\.1 T2V 1\.3B/)
+    assert.match(host.querySelector('.video-form-hint').textContent, /832×480, 33 frames at 16 fps/)
+
+    // An empty prompt is refused in the page before any request is made.
+    calls.length = 0
+    $('#video-generate').click()
+    await flush(20)
+    const errorBox = $('#video-error')
+    assert.equal(errorBox.hidden, false, 'the validation message shows')
+    assert.match(errorBox.textContent, /Write a prompt for the video/)
+    assert.equal(calls.some((call) => call.method === 'POST' && call.path === '/api/videos'), false, 'no request for an empty prompt')
+    assert.equal(document.activeElement, $('#video-prompt'), 'focus returns to the prompt')
+
+    // Submit with options: the request carries the trimmed prompt, negative prompt and numeric seed.
+    $('#video-prompt').value = `  ${promptText}  `
+    $('#video-options').open = true
+    $('#video-negative').value = 'blurry, words, watermark'
+    $('#video-seed').value = '12345'
+    videoState.createOutcome = { status: 'succeeded', after: 2, filename: 'ComfyUI_00007_.webm', mime: 'video/webm' }
+    calls.length = 0
+    $('#video-generate').click()
+    const created = await waitFor(() => calls.find((call) => call.method === 'POST' && call.path === '/api/videos'), 'the video create request')
+    assert.deepEqual(created.body, { prompt: promptText, negativePrompt: 'blurry, words, watermark', seed: 12345 })
+    assert.equal(typeof created.body.seed, 'number', 'the seed is sent as a number')
+
+    // While ComfyUI works: a processing card with a live elapsed time, and the form clears for the next prompt.
+    const processing = await waitFor(() => host.querySelector('.video-card-processing'), 'the processing card')
+    assert.match(processing.textContent, /Generating video on ComfyUI/)
+    assert.match(processing.querySelector('.video-elapsed').textContent, /^Generating… \d+s$/)
+    assert.match(processing.textContent, /leave this page/)
+    assert.equal(processing.querySelector('video'), null, 'no player is shown before a file exists')
+    await waitFor(() => $('#video-generate').disabled === false, 'the Generate button to unlock')
+    assert.equal($('#video-prompt').value, '', 'the prompt clears after the job is accepted')
+    assert.equal($('#video-seed').value, '', 'the seed clears so the next video gets a random one')
+    assert.equal($('#video-negative').value, 'blurry, words, watermark', 'the negative prompt stays for the next video')
+    assert.equal($('#video-error').hidden, true)
+    assert.match(document.querySelector('#toasts').textContent, /Video queued on ComfyUI/)
+
+    // First poll (of two) keeps it processing.
+    await waitFor(() => (videoState.videos[0].polls || 0) >= 1, 'the first poll')
+    assert.equal(videoState.videos[0].status, 'processing')
+    assert.ok(host.querySelector('.video-card-processing'), 'the card is still processing after the first poll')
+
+    // Second poll settles it: a real <video> element streams through Sable, with a download link.
+    const card = await waitFor(() => host.querySelector('article[data-status="succeeded"]'), 'the finished video card')
+    assert.equal(card.dataset.videoId, 'vid-00000001')
+    const player = card.querySelector('video.video-player')
+    assert.ok(player, 'a native video player is rendered')
+    assert.equal(player.hasAttribute('controls'), true)
+    assert.equal(player.getAttribute('preload'), 'metadata')
+    assert.equal(player.hasAttribute('playsinline'), true)
+    const source = player.querySelector('source')
+    assert.equal(source.getAttribute('src'), '/api/videos/vid-00000001/file')
+    assert.equal(source.getAttribute('type'), 'video/webm')
+    const download = card.querySelector('a[download]')
+    assert.equal(download.getAttribute('href'), '/api/videos/vid-00000001/file')
+    assert.equal(download.getAttribute('download'), 'ComfyUI_00007_.webm')
+    assert.match(download.textContent, /Download/)
+    assert.equal(card.querySelector('.video-prompt').textContent, promptText)
+    assert.match(card.textContent, /Ready/)
+    assert.match(card.textContent, /Wan 2\.1 T2V 1\.3B/)
+    assert.match(card.textContent, /12345/)
+    assert.equal(host.querySelector('#videos-empty').hidden, true, 'the empty state hides once there is a video')
+    assert.equal(host.querySelector('#video-list').hidden, false)
+    assert.equal(host.querySelectorAll('.video-card').length, 1)
+
+    // Polling stops once nothing is processing.
+    const pollsWhenDone = videoState.videos[0].polls
+    await flush(110)
+    assert.equal(videoState.videos[0].polls, pollsWhenDone, 'no more polls after the video settles')
+
+    // Reuse settings copies the prompt, negative prompt and seed back into the form.
+    const reuse = [...card.querySelectorAll('button')].find((button) => button.textContent.includes('Reuse settings'))
+    assert.ok(reuse, 'a finished card can reuse its settings')
+    calls.length = 0
+    reuse.click()
+    await flush(20)
+    assert.equal($('#video-prompt').value, promptText)
+    assert.equal($('#video-negative').value, 'blurry, words, watermark')
+    assert.equal($('#video-seed').value, '12345')
+    assert.equal($('#video-options').open, true, 'options open so the reused values are visible')
+    assert.match(document.querySelector('#toasts').textContent, /Settings copied into the form/)
+
+    // Remove asks first; Cancel keeps the card and sends no DELETE.
+    const removeButton = () => [...host.querySelectorAll('.video-card button')].find((button) => button.textContent.trim() === 'Remove')
+    removeButton().click()
+    await waitFor(() => modal()?.querySelector('.modal-title'), 'the remove confirmation')
+    assert.match(modal().textContent, /Remove this video from Sable\?/)
+    assert.match(modal().textContent, /does not cancel the job on the ComfyUI server and does not delete the video file/)
+    calls.length = 0
+    modalButton('Cancel').click()
+    await flush(30)
+    assert.equal(modal(), null)
+    assert.equal(host.querySelectorAll('.video-card').length, 1, 'Cancel keeps the video')
+    assert.equal(calls.some((call) => call.method === 'DELETE'), false, 'Cancel sends no DELETE')
+
+    // Confirming removes the Sable row and shows the empty state again.
+    removeButton().click()
+    await waitFor(() => modal() && modalButton('Remove video'), 'the remove confirmation again')
+    calls.length = 0
+    modalButton('Remove video').click()
+    await waitFor(() => host.querySelectorAll('.video-card').length === 0, 'the card to disappear')
+    assert.ok(calls.some((call) => call.method === 'DELETE' && call.path === '/api/videos/vid-00000001'), 'DELETE went to the API')
+    assert.equal(host.querySelector('#videos-empty').hidden, false, 'the empty state returns')
+    assert.equal(host.querySelector('#video-list').hidden, true)
+    assert.match(document.querySelector('#toasts').textContent, /Video removed from Sable/)
+    const pollsAfterRemove = videoState.videos.length
+    await flush(80)
+    assert.equal(videoState.videos.length, pollsAfterRemove, 'no polling continues after removal')
+  } finally {
+    modal()?.remove()
+    host.remove()
+    resetVideoState()
+  }
+})
+
+await test('video page: failed jobs, busy refusals and losing the server setup are all reported plainly', async () => {
+  resetVideoState()
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  try {
+    host.replaceChildren(await videoPage({ pollMs: 20 }))
+    const $ = (selector) => host.querySelector(selector)
+
+    // A ComfyUI failure becomes a failed card with no player and a reuse shortcut.
+    $('#video-prompt').value = 'Storm over the harbour'
+    $('#video-negative').value = ''
+    $('#video-seed').value = '777'
+    videoState.createOutcome = { status: 'failed', after: 1, error: 'ComfyUI could not finish this video: CUDA out of memory' }
+    calls.length = 0
+    $('#video-generate').click()
+    const failedCard = await waitFor(() => host.querySelector('article[data-status="failed"]'), 'the failed video card')
+    const post = calls.find((call) => call.method === 'POST' && call.path === '/api/videos')
+    assert.deepEqual(post.body, { prompt: 'Storm over the harbour', negativePrompt: '', seed: 777 }, 'an empty negative prompt is sent empty and the typed seed goes out as a number')
+    assert.match(failedCard.textContent, /Failed/)
+    assert.equal(failedCard.querySelector('.video-failed').textContent, 'ComfyUI could not finish this video: CUDA out of memory')
+    assert.equal(failedCard.querySelector('video'), null, 'a failed job has no player')
+    assert.equal(failedCard.querySelector('a[download]'), null, 'a failed job offers no download')
+    const reuse = [...failedCard.querySelectorAll('button')].find((button) => button.textContent.includes('Reuse settings'))
+    assert.ok(reuse)
+    reuse.click()
+    await flush(20)
+    assert.equal($('#video-prompt').value, 'Storm over the harbour')
+    assert.equal($('#video-seed').value, '777')
+
+    // Busy: another video is already generating. The server message is shown and the button unlocks.
+    $('#video-prompt').value = 'Another clip'
+    $('#video-seed').value = ''
+    videoState.failNextCreate = {
+      status: 409,
+      body: { error: 'You already have a video generating. Wait for it to finish, or remove it from the list before starting another.', code: 'busy', videoId: 'vid-other' },
+    }
+    calls.length = 0
+    $('#video-generate').click()
+    await waitFor(() => $('#video-error').hidden === false && /already have a video generating/.test($('#video-error').textContent), 'the busy message')
+    assert.equal($('#video-generate').disabled, false, 'the button unlocks after a refused start')
+    const busyPost = calls.find((call) => call.method === 'POST' && call.path === '/api/videos')
+    assert.deepEqual(busyPost.body, { prompt: 'Another clip', negativePrompt: '' }, 'a blank seed is left out of the request so the server picks a random one')
+    assert.equal('seed' in busyPost.body, false)
+    assert.equal(host.querySelectorAll('.video-card').length, 1, 'a refused start adds no card')
+    assert.equal(videoState.videos.length, 1)
+
+    // The ComfyUI settings disappear between loading and starting: the page reloads into the honest setup state.
+    $('#video-prompt').value = 'A clip while the server changes'
+    videoState.configured = false
+    videoState.missing = ['COMFYUI_URL']
+    videoState.failNextCreate = {
+      status: 503,
+      body: { error: 'Video generation is not set up on this deployment. The operator needs to set COMFYUI_URL.', code: 'not_configured', missing: ['COMFYUI_URL'] },
+    }
+    $('#video-generate').click()
+    const setup = await waitFor(() => host.querySelector('#video-setup'), 'the setup card after the 503')
+    assert.match(setup.textContent, /not set up on this deployment/)
+    assert.equal($('#video-form').hidden, true, 'the form hides once the server reports it is not configured')
+    assert.equal($('#video-generate').disabled, false, 'the hidden button is not left disabled for a later reload')
+    assert.equal(host.querySelectorAll('.video-card').length, 1, 'the existing failed card stays listed')
+  } finally {
+    host.remove()
+    resetVideoState()
+  }
+})
+
+const { LOOKS, filterCss } = await import('../public/js/video-editor.js')
+
+await test('video editor: Edit opens the clip dialog, Plan with AI fills the controls, failures are honest and export explains what jsdom lacks', async () => {
+  resetVideoState()
+  const now = Date.now()
+  videoState.videos = [{
+    id: 'vid-edit-0001', prompt: 'A lantern on a quiet street', negativePrompt: '', seed: 4242, model: 'Wan 2.1 T2V 1.3B', backend: 'comfyui',
+    status: 'succeeded', error: null, filename: 'ComfyUI_00042_.mp4', mime: 'video/mp4', fileUrl: '/api/videos/vid-edit-0001/file',
+    createdAt: now - 60_000, updatedAt: now - 60_000, finishedAt: now - 60_000,
+  }]
+  videoState.planReply = {
+    plan: { trimStartMs: 500, trimEndMs: 3000, aspect: '9:16', filter: 'warm', caption: 'Fresh out of the oven', captionPosition: 'top', speed: 1.5, muted: true },
+    rejected: ['trimEndMs'], model: 'openai:gpt-4o-mini', modelLabel: 'GPT-4o mini',
+  }
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  try {
+    host.replaceChildren(await videoPage({ pollMs: 20 }))
+    const card = host.querySelector('article[data-video-id="vid-edit-0001"]')
+    assert.ok(card, 'the finished clip card is listed')
+    assert.ok(card.querySelector('a[download]'), 'Download stays available next to Edit')
+    const editBtn = card.querySelector('button[data-action="edit"]')
+    assert.ok(editBtn, 'a finished clip offers Edit')
+    assert.equal(editBtn.textContent.includes('Edit'), true)
+    editBtn.focus()
+    editBtn.click()
+    const overlay = await waitFor(() => modal(), 'the clip editor dialog')
+    const $ = (selector) => overlay.querySelector(selector)
+    assert.equal(overlay.querySelector('.modal-title').textContent, 'Edit clip')
+    assert.equal(overlay.querySelector('.modal').classList.contains('ve-modal'), true)
+    assert.equal($('#ve-preview').getAttribute('src'), '/api/videos/vid-edit-0001/file', 'the editor previews the real clip')
+    assert.equal($('#ve-preview').hasAttribute('controls'), true)
+    assert.equal($('#ve-aspect').value, 'original')
+    assert.equal($('#ve-look').value, 'none')
+    assert.equal($('#ve-speed').value, '1')
+    assert.equal($('#ve-muted').checked, false)
+    assert.match($('#ve-meta').textContent, /not known yet/, 'with no loaded metadata the dialog says the length is not known')
+    assert.equal($('#ve-export').disabled, true, 'jsdom has no MediaRecorder, so Export is disabled')
+    assert.match($('#ve-note').textContent, /cannot export video because MediaRecorder is not available/, 'the dialog says exactly why export is unavailable')
+
+    // Empty AI prompt: a plain error, no request.
+    $('#ve-ai-prompt').value = '   '
+    calls.length = 0
+    $('#ve-ai-plan').click()
+    await waitFor(() => $('#ve-error').hidden === false, 'the empty-prompt error')
+    assert.match($('#ve-error').textContent, /Describe the edit you want first/)
+    assert.equal(calls.filter((call) => call.path.endsWith('/edit-plan')).length, 0, 'an empty prompt sends nothing')
+
+    // A real plan fills every control, previews the look and caption, and notes adjusted values.
+    $('#ve-ai-prompt').value = 'Vertical, warm, caption Fresh out of the oven'
+    $('#ve-ai-plan').click()
+    await waitFor(() => videoState.planCalls.length === 1 && $('#ve-aspect').value === '9:16', 'the AI plan to fill the controls')
+    assert.equal(videoState.planCalls[0].id, 'vid-edit-0001')
+    assert.deepEqual(videoState.planCalls[0].body, { prompt: 'Vertical, warm, caption Fresh out of the oven', width: 1280, height: 720 }, 'the request carries no duration until the clip length is known, and never any video bytes')
+    assert.equal($('#ve-look').value, 'warm')
+    assert.equal($('#ve-caption').value, 'Fresh out of the oven')
+    assert.equal($('#ve-caption-position').value, 'top')
+    assert.equal($('#ve-speed').value, '1.5')
+    assert.equal($('#ve-muted').checked, true)
+    assert.equal($('#ve-trim-start').value, '500')
+    assert.equal($('#ve-trim-end').value, '3000')
+    assert.equal($('#ve-error').hidden, true)
+    assert.equal($('#ve-stage').classList.contains('is-cropped'), true, 'a crop ratio marks the stage for the cover preview')
+    assert.equal($('#ve-preview').style.filter, filterCss('warm'), 'the preview uses the chosen look')
+    assert.equal($('#ve-caption-preview').hidden, false)
+    assert.equal($('#ve-caption-preview').textContent, 'Fresh out of the oven')
+    assert.equal($('#ve-caption-preview').classList.contains('is-top'), true)
+    assert.ok(toasts().some((text) => /GPT-4o mini planned the edit; 1 value was adjusted/.test(text)), 'the toast names the model and the adjustments')
+    assert.equal($('#ve-ai-plan').disabled, false)
+    assert.equal($('#ve-ai-plan').textContent.trim(), 'Plan with AI')
+
+    // Manual controls keep working and repaint the preview without calling the server.
+    calls.length = 0
+    $('#ve-look').value = 'mono'
+    $('#ve-look').dispatchEvent(new window.Event('change', { bubbles: true }))
+    assert.equal($('#ve-preview').style.filter, LOOKS.mono.css)
+    $('#ve-caption').value = ''
+    $('#ve-caption').dispatchEvent(new window.Event('input', { bubbles: true }))
+    assert.equal($('#ve-caption-preview').hidden, true, 'an empty caption hides the overlay')
+    $('#ve-aspect').value = 'original'
+    $('#ve-aspect').dispatchEvent(new window.Event('change', { bubbles: true }))
+    assert.equal($('#ve-stage').classList.contains('is-cropped'), false)
+    assert.equal(calls.length, 0, 'changing controls never calls the server')
+
+    // No provider configured: the server's 503 message is shown and the controls are left alone.
+    videoState.planFail = {
+      status: 503,
+      body: { error: 'Editing with AI needs a connected model provider. The operator needs to set one of OPENAI_API_KEY, GROQ_API_KEY.', code: 'no_provider', missing: ['OPENAI_API_KEY', 'GROQ_API_KEY'] },
+    }
+    $('#ve-ai-prompt').value = 'Make it cool'
+    $('#ve-ai-plan').click()
+    await waitFor(() => $('#ve-error').hidden === false && $('#ve-ai-plan').disabled === false, 'the 503 message')
+    assert.match($('#ve-error').textContent, /needs a connected model provider/)
+    assert.match($('#ve-error').textContent, /OPENAI_API_KEY/)
+    assert.equal($('#ve-speed').value, '1.5', 'a failed plan leaves the earlier controls as they were')
+    assert.equal($('#ve-trim-start').value, '500')
+
+    // Closing returns focus to the Edit button and removes the dialog.
+    $('#ve-ai-prompt').value = ''
+    modalButton('Close').click()
+    await flush(20)
+    assert.equal(modal(), null, 'the dialog is gone after Close')
+    assert.equal(document.activeElement, editBtn, 'focus goes back to the Edit button')
+  } finally {
+    const leftover = modal()
+    if (leftover) modalButton('Close')?.click()
+    host.remove()
+    resetVideoState()
+  }
+})
+
+await test('video editor timeline: add a library clip, set transitions, reorder, add music and voice-over, remove, and keep export honest', async () => {
+  resetVideoState()
+  const now = Date.now()
+  const makeVideo = (id, prompt, filename) => ({
+    id, prompt, negativePrompt: '', seed: 1000, model: 'Wan 2.1 T2V 1.3B', backend: 'comfyui',
+    status: 'succeeded', error: null, filename, mime: 'video/mp4', fileUrl: `/api/videos/${id}/file`,
+    createdAt: now - 60_000, updatedAt: now - 60_000, finishedAt: now - 60_000,
+  })
+  videoState.videos = [
+    makeVideo('vid-tl-0001', 'Lantern on a quiet street', 'ComfyUI_00011_.mp4'),
+    makeVideo('vid-tl-0002', 'Waves at dusk', 'ComfyUI_00012_.mp4'),
+  ]
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  try {
+    host.replaceChildren(await videoPage({ pollMs: 20 }))
+    host.querySelector('article[data-video-id="vid-tl-0001"] button[data-action="edit"]').click()
+    const overlay = await waitFor(() => modal(), 'the clip editor dialog')
+    calls.length = 0
+    const $ = (selector) => overlay.querySelector(selector)
+    const $$ = (selector) => [...overlay.querySelectorAll(selector)]
+    const fire = (element, type) => element.dispatchEvent(new window.Event(type, { bubbles: true }))
+    const chooseFile = (input, file) => {
+      Object.defineProperty(input, 'files', { value: [file], configurable: true })
+      fire(input, 'change')
+    }
+    const fileOf = (name, type) => new window.File([new Uint8Array([1, 2, 3, 4])], name, { type })
+
+    // The other finished clip in the Video library is offered; the open clip is not.
+    await waitFor(() => $$('#ve-add-source option').some((option) => option.value === 'lib:vid-tl-0002'), 'the library clip option')
+    assert.match($$('#ve-add-source option').find((option) => option.value === 'lib:vid-tl-0002').textContent, /Library: Waves at dusk/)
+    assert.equal($$('#ve-add-source option').some((option) => /Lantern/.test(option.textContent)), false, 'the clip already on the timeline is not offered again')
+
+    // One clip by default: nothing to transition from, move or remove.
+    assert.equal($$('.ve-tl-clip').length, 1)
+    assert.equal($('#ve-transition').disabled, true, 'the first clip cannot transition in')
+    assert.equal($('#ve-transition-ms').disabled, true)
+    assert.equal($('#ve-clip-left').disabled, true)
+    assert.equal($('#ve-clip-right').disabled, true)
+    assert.equal($('#ve-clip-remove').disabled, true, 'the only clip cannot be removed')
+    assert.equal($('#ve-export').textContent.trim(), 'Export clip')
+    assert.equal($('#ve-export').disabled, true)
+
+    // Add the second clip from the library: it is selected and previewed.
+    $('#ve-add-source').value = 'lib:vid-tl-0002'
+    fire($('#ve-add-source'), 'change')
+    assert.equal($('#ve-add-source').value, 'lib:vid-tl-0002', 'a library pick waits for Add clip')
+    $('#ve-add-clip').click()
+    await waitFor(() => $$('.ve-tl-clip').length === 2, 'the second clip block')
+    assert.equal($('#ve-add-source').value, '', 'the picker resets after adding')
+    assert.equal($$('.ve-tl-clip')[1].classList.contains('is-selected'), true)
+    assert.equal($('#ve-preview').getAttribute('src'), '/api/videos/vid-tl-0002/file', 'the preview switches to the added clip')
+    assert.match($('#ve-clip-title').textContent, /^Clip 2: Waves at dusk$/)
+    assert.match($('#ve-meta').textContent, /Timeline: 2 clips/)
+    assert.match($('#ve-meta').textContent, /clips not played yet count as up to 120s each/, 'lengths the preview has not read yet are not guessed silently')
+    assert.match($('#ve-tl-count').textContent, /2 of 12/)
+    assert.equal($('#ve-export').textContent.trim(), 'Export timeline')
+    assert.equal($('#ve-export').disabled, true, 'jsdom still has no MediaRecorder')
+    assert.match($('#ve-note').textContent, /cannot export video because MediaRecorder is not available/)
+    assert.equal($('#ve-clip-remove').disabled, false)
+    assert.equal($('#ve-clip-left').disabled, false)
+    assert.equal($('#ve-clip-right').disabled, true, 'the last clip cannot move later')
+    assert.equal($('#ve-transition').disabled, false)
+    assert.equal($('#ve-transition').value, 'cut')
+    assert.equal($('#ve-transition-ms').disabled, true, 'a cut has no length')
+
+    // Pick a crossfade: a default length fills in, the timeline badge shows it, and the length is capped.
+    $('#ve-transition').value = 'fade'
+    fire($('#ve-transition'), 'change')
+    assert.equal($('#ve-transition-ms').value, '500')
+    assert.equal($('#ve-transition-ms').disabled, false)
+    assert.match($('.ve-tl-clip[data-index="1"] .ve-tl-tr').textContent, /Crossfade 500ms/)
+    $('#ve-transition-ms').value = '1200'
+    fire($('#ve-transition-ms'), 'change')
+    assert.equal($('#ve-transition-ms').value, '1200')
+    assert.match($('.ve-tl-clip[data-index="1"] .ve-tl-tr').textContent, /Crossfade 1200ms/)
+    $('#ve-transition-ms').value = '99999'
+    fire($('#ve-transition-ms'), 'change')
+    assert.equal($('#ve-transition-ms').value, '4000', 'a transition is never longer than 4s')
+    assert.equal($('#ve-transition-ms').max, '4000')
+    assert.match($('.ve-tl-clip[data-index="1"] .ve-tl-tr').textContent, /Crossfade 4000ms/)
+    $('#ve-transition').value = 'wipe'
+    fire($('#ve-transition'), 'change')
+    assert.equal($('#ve-transition-ms').value, '4000', 'switching type keeps the length')
+    assert.match($('.ve-tl-clip[data-index="1"] .ve-tl-tr').textContent, /Wipe 4000ms/)
+
+    // Reorder: the selected clip moves to the front, where it has no transition in…
+    $('#ve-clip-left').click()
+    await waitFor(() => /^Clip 1: Waves at dusk$/.test($('#ve-clip-title').textContent), 'the moved clip to become first')
+    assert.equal($$('.ve-tl-clip')[0].classList.contains('is-selected'), true)
+    assert.equal($$('.ve-tl-clip')[0].querySelector('.ve-tl-name').textContent, 'Waves at dusk')
+    assert.equal($('#ve-transition').disabled, true, 'first place has no transition in')
+    assert.equal($('#ve-transition').value, 'cut')
+    assert.equal($('#ve-clip-left').disabled, true)
+    assert.equal($('#ve-clip-right').disabled, false)
+    assert.equal($$('.ve-tl-tr').length, 0, 'no clip on the timeline has a transition after the move')
+    // …and moving back leaves it a cut: the transition that was lost in first place is not restored.
+    $('#ve-clip-right').click()
+    await waitFor(() => /^Clip 2: Waves at dusk$/.test($('#ve-clip-title').textContent), 'the clip to move back to second')
+    assert.equal($('#ve-transition').disabled, false)
+    assert.equal($('#ve-transition').value, 'cut')
+    assert.equal($('#ve-clip-right').disabled, true)
+
+    // Background music from the device: added locally, volume and looping work, oversized files are refused.
+    chooseFile($('#ve-music-file'), fileOf('theme.mp3', 'audio/mpeg'))
+    assert.match($('#ve-music-info').textContent, /Music: theme\.mp3 · volume 35% · loops to the end/)
+    assert.equal($('#ve-music-remove').disabled, false)
+    assert.equal($('#ve-music-volume').disabled, false)
+    assert.match($('#ve-tl-audio').textContent, /Music: theme\.mp3/)
+    $('#ve-music-volume').value = '0.5'
+    fire($('#ve-music-volume'), 'change')
+    assert.match($('#ve-music-info').textContent, /volume 50%/)
+    $('#ve-music-loop').checked = false
+    fire($('#ve-music-loop'), 'change')
+    assert.match($('#ve-music-info').textContent, /plays once/)
+    const huge = fileOf('huge.wav', 'audio/wav')
+    Object.defineProperty(huge, 'size', { value: 16 * 1024 * 1024 })
+    chooseFile($('#ve-music-file'), huge)
+    assert.equal($('#ve-error').hidden, false)
+    assert.match($('#ve-error').textContent, /Audio files can be up to 15 MB/)
+    assert.match($('#ve-music-info').textContent, /theme\.mp3/, 'a refused file leaves the existing music alone')
+    assert.equal(calls.filter((call) => call.method === 'POST').length, 0, 'nothing about the music was uploaded')
+
+    // Voice-over files: several can be listed, each has a start time and volume, and any can be removed.
+    chooseFile($('#ve-voice-file'), fileOf('take1.wav', 'audio/wav'))
+    assert.equal($$('.ve-vo-row').length, 1)
+    assert.equal($('#ve-error').hidden, true)
+    assert.match($('#ve-voice-info').textContent, /Voice-over 1 of 1 starts at 0\.0s of/)
+    assert.match($('#ve-tl-audio').textContent, /Voice-over: take1\.wav @ 0\.0s/)
+    $('#ve-voice-start').value = '1500'
+    fire($('#ve-voice-start'), 'change')
+    assert.match($('#ve-voice-info').textContent, /starts at 1\.5s/)
+    assert.match($('#ve-tl-audio').textContent, /take1\.wav @ 1\.5s/)
+    $('#ve-voice-volume').value = '0.6'
+    fire($('#ve-voice-volume'), 'change')
+    assert.match($('#ve-voice-info').textContent, /volume 60%/)
+    chooseFile($('#ve-voice-file'), fileOf('take2.wav', 'audio/wav'))
+    assert.equal($$('.ve-vo-row').length, 2)
+    assert.match($('#ve-voice-info').textContent, /Voice-over 2 of 2 starts at 0\.0s/)
+    assert.equal($$('.ve-vo-row')[1].querySelector('.ve-vo-pick').classList.contains('is-selected'), true)
+    $$('.ve-vo-remove')[0].click()
+    assert.equal($$('.ve-vo-row').length, 1)
+    assert.match($('#ve-voice-info').textContent, /Voice-over 1 of 1 starts at 0\.0s of/)
+    assert.match($('#ve-tl-audio').textContent, /take2\.wav/)
+    assert.equal($('#ve-tl-audio').textContent.includes('take1.wav'), false)
+
+    // Removing the selected second clip falls back to the first clip; music and voice-over stay.
+    $('#ve-clip-remove').click()
+    await waitFor(() => $$('.ve-tl-clip').length === 1, 'the clip to be removed')
+    assert.match($('#ve-clip-title').textContent, /^Clip 1: ComfyUI_00011_\.mp4$/, 'the open clip is back in front, named by its file')
+    assert.equal($('#ve-preview').getAttribute('src'), '/api/videos/vid-tl-0001/file')
+    assert.equal($('#ve-export').textContent.trim(), 'Export clip')
+    assert.equal($('#ve-clip-remove').disabled, true)
+    assert.match($('#ve-meta').textContent, /Clip length is not known yet/)
+    assert.match($('#ve-music-info').textContent, /theme\.mp3/)
+    assert.equal($$('.ve-vo-row').length, 1)
+    assert.equal($('#ve-error').hidden, true)
+
+    // The AI planner was never called for any of this, and closing restores the page.
+    assert.equal(videoState.planCalls.length, 0)
+    modalButton('Close').click()
+    await flush(20)
+    assert.equal(modal(), null, 'the dialog is gone after Close')
+  } finally {
+    const leftover = modal()
+    if (leftover) modalButton('Close')?.click()
+    host.remove()
+    resetVideoState()
+  }
+})
+
+/* ------------------------------ Document exports -------------------------- */
+
+// The export dialog builds files in the browser and starts a download from a
+// blob URL. jsdom has no download behaviour, so capture the anchor click and
+// keep the generated Blob so the real bytes can be inspected.
+function stubDownloads() {
+  const downloads = []
+  const blobs = []
+  const saved = { create: URL.createObjectURL, revoke: URL.revokeObjectURL, click: window.HTMLAnchorElement.prototype.click }
+  URL.createObjectURL = (blob) => { blobs.push(blob); return `blob:sable-test/${blobs.length}` }
+  URL.revokeObjectURL = () => {}
+  window.HTMLAnchorElement.prototype.click = function click() { downloads.push({ name: this.download, href: this.href }) }
+  const restore = () => {
+    URL.createObjectURL = saved.create
+    URL.revokeObjectURL = saved.revoke
+    window.HTMLAnchorElement.prototype.click = saved.click
+  }
+  return { downloads, blobs, restore }
+}
+
+function pickExportFormat(overlay, id) {
+  const input = overlay.querySelector(`input[name="export-format"][value="${id}"]`)
+  assert.ok(input, `format option ${id} is listed`)
+  input.checked = true
+  input.dispatchEvent(new window.Event('change', { bubbles: true }))
+}
+
+const bytesOf = async (blob) => new Uint8Array(await blob.arrayBuffer())
+const startOf = async (blob, text) => (await bytesOf(blob)).slice(0, text.length).every((byte, index) => byte === text.charCodeAt(index))
+const utf8Of = async (blob) => new TextDecoder().decode(await bytesOf(blob))
+
+await test('Export transcript… in the sidebar row menu builds and downloads real PDF and Word files without uploading', async () => {
+  calls.length = 0
+  const { downloads, blobs, restore } = stubDownloads()
+  try {
+    const row = rowFor('c-code')
+    swipeRow(row, -150)
+    await flush(10)
+    panelButton(row, 'more').click()
+    await flush(40)
+    menuItem('Export transcript…').click()
+    await flush(50)
+
+    assert.ok(calls.some((call) => call.method === 'GET' && call.path === '/api/conversations/c-code/transcript'))
+    const overlay = modal()
+    assert.ok(overlay, 'export dialog opened')
+    assert.equal(overlay.querySelector('.modal-title').textContent, 'Export transcript')
+    assert.match(overlay.querySelector('.export-intro').textContent, /nothing is uploaded/i)
+    const options = [...overlay.querySelectorAll('.export-option')]
+    assert.deepEqual(options.map((option) => option.querySelector('input').value), ['docx', 'xlsx', 'pptx', 'pdf', 'md', 'txt'])
+    assert.equal(options.length, 6)
+    assert.equal(options[0].querySelector('.export-option-title').textContent, 'Word (.docx)')
+    assert.ok(options.every((option) => option.querySelector('.export-option-note').textContent.length > 20), 'each format explains itself')
+    assert.equal(options[0].querySelector('input').checked, true, 'Word is preselected')
+    const download = overlay.querySelector('#export-download')
+    assert.equal(download.textContent, 'Download .docx')
+
+    // Picking PDF updates the button and downloads real PDF bytes.
+    pickExportFormat(overlay, 'pdf')
+    assert.equal(download.textContent, 'Download .pdf')
+    download.click()
+    await flush(60)
+    assert.equal(modal(), null, 'dialog closes after a successful download')
+    assert.equal(downloads.length, 1)
+    assert.equal(downloads[0].name, 'sable-transcript-launch-budget-and-invite-list.pdf')
+    assert.equal(downloads[0].href, 'blob:sable-test/1')
+    assert.ok(await startOf(blobs[0], '%PDF-1.4'), 'generated file starts with a PDF header')
+    assert.ok(blobs[0].size > 500)
+    const pdfText = new TextDecoder('latin1').decode(await bytesOf(blobs[0]))
+    assert.ok(pdfText.includes('Launch budget and invite list') && pdfText.includes('Exact wording.'), 'transcript text is in the PDF')
+    assert.ok(toasts().some((text) => text.includes('Saved sable-transcript-launch-budget-and-invite-list.pdf.')))
+    assert.ok(!calls.some((call) => call.method !== 'GET'), 'nothing is uploaded; only the transcript is fetched')
+
+    // A second export with the default format downloads a real .docx package.
+    calls.length = 0
+    swipeRow(rowFor('c-code'), -150)
+    await flush(10)
+    panelButton(rowFor('c-code'), 'more').click()
+    await flush(40)
+    menuItem('Export transcript…').click()
+    await flush(50)
+    const again = modal()
+    assert.ok(again, 'dialog opens again')
+    again.querySelector('#export-download').click()
+    await flush(60)
+    assert.equal(modal(), null)
+    assert.equal(downloads.length, 2)
+    assert.equal(downloads[1].name, 'sable-transcript-launch-budget-and-invite-list.docx')
+    assert.ok(await startOf(blobs[1], 'PK\x03\x04'), 'generated file is a ZIP package')
+    const docxText = await utf8Of(blobs[1])
+    assert.ok(docxText.includes('word/document.xml') && docxText.includes('Exact wording.'), 'document.xml carries the transcript')
+    assert.ok(docxText.includes('word/styles.xml'), 'Word package has its styles part')
+  } finally {
+    restore()
+    const leftover = modal()
+    if (leftover) modalButton('Cancel')?.click()
+  }
+})
+
+await test('Export reply… from a reply’s context menu exports that reply; user messages have no export action', async () => {
+  calls.length = 0
+  const { downloads, blobs, restore } = stubDownloads()
+  const conv = { id: 'c-export', surface: 'chat', title: 'Export check', model: 'auto', pinned: false, archived: false, messageCount: 2, snippet: 'Summarise the results', updatedAt: (clock -= 10) }
+  const reply = '## Results\n\n- **Alpha** ready\n- Beta pending\n\n| Name | Score |\n| --- | ---: |\n| Alpha | 12.5 |\n| Beta | 7 |\n'
+  state.conversations.push(conv)
+  skillState.sessions.set('c-export', [
+    { id: 'm-export-u', role: 'user', content: 'Summarise the results', status: 'complete', createdAt: clock - 20 },
+    { id: 'm-export-a', role: 'assistant', content: reply, status: 'complete', model: 'openai:gpt-4o-mini', createdAt: clock - 19 },
+  ])
+  window.history.replaceState(null, '', '/app/chat/c-export')
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  try {
+    host.appendChild(await chatPage({ surface: 'chat', id: 'c-export' }))
+    await flush(20)
+
+    // The user's message offers Copy but no Export.
+    const userArticle = host.querySelector('article[data-message-id="m-export-u"]')
+    userArticle.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }))
+    await flush(30)
+    assert.ok(document.querySelector('.ctx-menu'), 'user context menu opened')
+    assert.equal([...document.querySelectorAll('.ctx-menu .menu-item')].some((item) => item.textContent.includes('Export reply')), false)
+    document.body.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }))
+    await flush(10)
+    assert.equal(document.querySelector('.ctx-menu'), null, 'context menu closed')
+
+    // The assistant reply has Export reply…
+    const replyArticle = host.querySelector('article[data-message-id="m-export-a"]')
+    assert.ok(replyArticle, 'reply rendered')
+    replyArticle.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }))
+    await flush(30)
+    const exportItem = [...document.querySelectorAll('.ctx-menu .menu-item')].find((item) => item.textContent.includes('Export reply…'))
+    assert.ok(exportItem, 'reply context menu lists Export reply…')
+    assert.ok(exportItem.textContent.includes('X'), 'keyboard shortcut is shown')
+    exportItem.click()
+    await flush(30)
+
+    const overlay = modal()
+    assert.ok(overlay, 'export dialog opened')
+    assert.equal(overlay.querySelector('.modal-title').textContent, 'Export reply')
+    const download = overlay.querySelector('#export-download')
+    assert.equal(download.textContent, 'Download .docx')
+    pickExportFormat(overlay, 'pdf')
+    assert.equal(download.textContent, 'Download .pdf')
+    pickExportFormat(overlay, 'xlsx')
+    assert.equal(download.textContent, 'Download .xlsx')
+    download.click()
+    await flush(60)
+
+    assert.equal(modal(), null, 'dialog closes after downloading')
+    assert.equal(downloads.length, 1)
+    assert.equal(downloads[0].name, 'sable-reply-export-check.xlsx')
+    assert.ok(await startOf(blobs[0], 'PK\x03\x04'), 'workbook is a ZIP package')
+    assert.equal(blobs[0].type, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    const workbook = await utf8Of(blobs[0])
+    assert.ok(workbook.includes('xl/workbook.xml') && workbook.includes('xl/worksheets/sheet2.xml'), 'table becomes its own sheet')
+    assert.ok(workbook.includes('Alpha') && workbook.includes('12.5') && workbook.includes('Beta'), 'reply text is in the workbook')
+    assert.ok(toasts().some((text) => text.includes('Saved sable-reply-export-check.xlsx.')))
+    assert.ok(!calls.some((call) => call.method === 'POST' || call.method === 'PUT'), 'nothing was sent to the server')
+  } finally {
+    restore()
+    const leftover = modal()
+    if (leftover) modalButton('Cancel')?.click()
+    host.remove()
+    window.history.replaceState(null, '', '/')
   }
 })
 

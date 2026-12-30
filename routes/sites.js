@@ -18,6 +18,10 @@ import {
   MAX_SITE_FILE_CHARS, MAX_SITE_NAME_CHARS, MAX_SITE_TOTAL_CHARS,
   getTemplate, templateSummaries,
 } from '../lib/site-templates.js'
+import { PROVIDERS, missingEnv } from '../lib/integrations.js'
+import { validRepoName, validRepoPath } from '../lib/github-repos.js'
+import { buildSiteFiles, exportSiteToGithub } from '../lib/github-deploy.js'
+import { githubAccess, readFromGithub, recordUse } from './repos.js'
 
 export const MAX_SITE_BODY_BYTES = 900_000
 const MAX_SITES_PER_USER = 100
@@ -205,6 +209,22 @@ function mapSummary(row) {
   }
 }
 
+function mapDeployment(row) {
+  return {
+    id: row.id,
+    siteId: row.site_id,
+    siteName: row.site_name,
+    repoOwner: row.repo_owner,
+    repoName: row.repo_name,
+    fullName: `${row.repo_owner}/${row.repo_name}`,
+    branch: row.branch,
+    path: row.path || '',
+    commitSha: row.commit_sha,
+    commitUrl: row.commit_url,
+    createdAt: row.created_at,
+  }
+}
+
 async function loadOwnedSite(env, userId, id) {
   if (!ID_PATTERN.test(String(id || ''))) throw new ApiError(404, 'That site does not exist or was deleted.')
   const row = await env.DB.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(id, userId).first()
@@ -321,11 +341,90 @@ export function registerSiteRoutes(router) {
     return json({ site: mapSite(updated) })
   })
 
+  /**
+   * Export the saved draft to a public GitHub repository as one commit on its
+   * default branch. This is the only route that writes to GitHub: the owner
+   * presses "Export to GitHub" in the builder, picks one of their public
+   * repositories and (optionally) a folder. Sable never deletes or rolls back
+   * anything on GitHub, so removing a site here leaves its commits in place.
+   */
+  router.post('/api/sites/:id/deploy', async (ctx) => {
+    const user = await requireUser(ctx)
+    const row = await loadOwnedSite(ctx.env, user.id, ctx.params.id)
+    const body = await readJson(ctx.request, 4096)
+
+    // Validate the target first: a malformed repository or folder is refused
+    // without touching GitHub and without using up the export allowance.
+    const repoText = typeof body.repo === 'string' ? body.repo.trim() : ''
+    const parts = repoText.split('/')
+    if (parts.length !== 2 || !validRepoName(parts[0]) || !validRepoName(parts[1])) {
+      throw new ApiError(400, 'Pick a repository as owner/name.', { code: 'invalid_repo' })
+    }
+    const [owner, repo] = parts
+    if (body.path !== undefined && body.path !== null && typeof body.path !== 'string') {
+      throw new ApiError(400, 'The folder path is not valid.', { code: 'invalid_path' })
+    }
+    const path = typeof body.path === 'string' ? body.path.trim() : ''
+    if (!validRepoPath(path, { allowRoot: true })) {
+      throw new ApiError(400, 'The folder path is not valid. Use folder names separated by single slashes, with no “.” or “..”.', { code: 'invalid_path' })
+    }
+
+    await enforceRateLimit(ctx.env, `sites:deploy:${user.id}`, 20, 600, 'Sites were exported too often. Wait a few minutes, then try again.')
+    const access = await githubAccess(ctx)
+    const files = buildSiteFiles(row)
+    const result = await readFromGithub(() => exportSiteToGithub(access.accessToken, owner, repo, {
+      folder: path,
+      files,
+      message: `Export ${row.name} from Sable`,
+    }))
+
+    const id = uuid()
+    const now = Date.now()
+    await ctx.env.DB.prepare(
+      `INSERT INTO deployments (id, user_id, site_id, site_name, repo_owner, repo_name, branch, path, commit_sha, commit_url, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      id, user.id, row.id, row.name, result.owner, result.repo, result.branch, result.path,
+      result.commitSha, result.commitUrl, now,
+    ).run()
+    await recordUse(
+      ctx, user, access.row, 'site.deployed',
+      `${row.name} → ${result.fullName}${result.path ? `/${result.path}` : ''} @ ${result.branch} (${result.commitSha.slice(0, 7)})`,
+    )
+    const deployment = await ctx.env.DB.prepare('SELECT * FROM deployments WHERE id = ?').bind(id).first()
+    return json({ deployment: mapDeployment(deployment), site: mapSite(row) }, 201)
+  })
+
+  /** The signed-in person's exports, newest first, plus the GitHub status the page shows. */
+  router.get('/api/deployments', async (ctx) => {
+    const user = await requireUser(ctx)
+    const { results } = await ctx.env.DB.prepare(
+      'SELECT * FROM deployments WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100',
+    ).bind(user.id).all()
+    const github = PROVIDERS.github
+    const missing = missingEnv(ctx.env, github)
+    let connected = false
+    if (!missing.length) {
+      const row = await ctx.env.DB.prepare('SELECT 1 AS n FROM integrations WHERE user_id = ? AND provider = ?')
+        .bind(user.id, github.key).first()
+      connected = !!row
+    }
+    return json({
+      deployments: results.map(mapDeployment),
+      github: { configured: missing.length === 0, connected, missing },
+    })
+  })
+
   router.delete('/api/sites/:id', async (ctx) => {
     const user = await requireUser(ctx)
     await enforceRateLimit(ctx.env, `sites:delete:${user.id}`, 60, 600, 'Sites were deleted too often. Wait a few minutes, then try again.')
     const row = await loadOwnedSite(ctx.env, user.id, ctx.params.id)
-    await ctx.env.DB.prepare('DELETE FROM sites WHERE id = ? AND user_id = ?').bind(row.id, user.id).run()
+    // Deleting a site forgets its export history here; the commits already
+    // pushed to GitHub are untouched — Sable never deletes from a repository.
+    await ctx.env.DB.batch([
+      ctx.env.DB.prepare('DELETE FROM deployments WHERE site_id = ? AND user_id = ?').bind(row.id, user.id),
+      ctx.env.DB.prepare('DELETE FROM sites WHERE id = ? AND user_id = ?').bind(row.id, user.id),
+    ])
     await audit(ctx.env, { userId: user.id, action: 'site.deleted', detail: row.name, ip: clientIp(ctx.request) })
     return json({ ok: true })
   })

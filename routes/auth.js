@@ -92,6 +92,8 @@ async function deleteAccountRows(env, userId) {
     env.DB.prepare('DELETE FROM integrations WHERE user_id = ?').bind(userId),
     env.DB.prepare('DELETE FROM integration_states WHERE user_id = ?').bind(userId),
     env.DB.prepare('DELETE FROM code_drafts WHERE user_id = ?').bind(userId),
+    env.DB.prepare('DELETE FROM deployments WHERE user_id = ?').bind(userId),
+    env.DB.prepare('DELETE FROM videos WHERE user_id = ?').bind(userId),
     env.DB.prepare('DELETE FROM sites WHERE user_id = ?').bind(userId),
     env.DB.prepare('DELETE FROM user_preferences WHERE user_id = ?').bind(userId),
     env.DB.prepare('DELETE FROM usage_events WHERE user_id = ?').bind(userId),
