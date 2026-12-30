@@ -52,6 +52,37 @@ async function loadProject(env, id, userId) {
   return mapProject(row, scenes, media)
 }
 
+
+async function insertProject(ctx, user, value) {
+  const id = uuid()
+  const now = Date.now()
+  const statements = [
+    ctx.env.DB.prepare(
+      `INSERT INTO video_projects
+       (id, user_id, title, objective, audience, aspect_ratio, width, height, frame_rate, duration_seconds, script, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      id, user.id, value.title, value.objective, value.audience, value.aspectRatio,
+      value.width, value.height, value.frameRate, value.durationSeconds, value.script,
+      value.status, now, now,
+    ),
+  ]
+  for (const scene of value.scenes) {
+    statements.push(ctx.env.DB.prepare(
+      `INSERT INTO video_scenes (id, project_id, user_id, scene_id, start_seconds, end_seconds, media_id, caption, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(uuid(), id, user.id, scene.sceneId, scene.startSeconds, scene.endSeconds, scene.mediaId || null, scene.caption, now, now))
+  }
+  for (const item of value.media) {
+    statements.push(ctx.env.DB.prepare(
+      `INSERT INTO video_media (id, project_id, user_id, media_id, source, url, name, attribution, license, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(uuid(), id, user.id, item.mediaId, item.source, item.url, item.name, item.attribution, item.license, now))
+  }
+  await ctx.env.DB.batch(statements)
+  return id
+}
+
 export function registerVideoProjectRoutes(router) {
   router.get('/api/video-projects', async (ctx) => {
     const user = await requireUser(ctx)
@@ -80,37 +111,87 @@ export function registerVideoProjectRoutes(router) {
       'You have created too many video projects recently. Try again later.',
     )
 
-    const id = uuid()
-    const now = Date.now()
-    const statements = [
-      ctx.env.DB.prepare(
-        `INSERT INTO video_projects
-         (id, user_id, title, objective, audience, aspect_ratio, width, height, frame_rate, duration_seconds, script, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(
-        id, user.id, value.title, value.objective, value.audience, value.aspectRatio,
-        value.width, value.height, value.frameRate, value.durationSeconds, value.script,
-        value.status, now, now,
-      ),
-    ]
-    for (const scene of value.scenes) {
-      statements.push(ctx.env.DB.prepare(
-        `INSERT INTO video_scenes (id, project_id, user_id, scene_id, start_seconds, end_seconds, media_id, caption, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(uuid(), id, user.id, scene.sceneId, scene.startSeconds, scene.endSeconds, scene.mediaId || null, scene.caption, now, now))
-    }
-    for (const item of value.media) {
-      statements.push(ctx.env.DB.prepare(
-        `INSERT INTO video_media (id, project_id, user_id, media_id, source, url, name, attribution, license, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(uuid(), id, user.id, item.mediaId, item.source, item.url, item.name, item.attribution, item.license, now))
-    }
-    await ctx.env.DB.batch(statements)
+    const id = await insertProject(ctx, user, value)
 
     await audit(ctx.env, {
       userId: user.id, action: 'video_project.create', detail: value.title, ip: clientIp(ctx.request),
     })
 
+    const project = await loadProject(ctx.env, id, user.id)
+    return json({ project }, 201)
+  })
+
+  router.post('/api/video-projects/generate', async (ctx) => {
+    const user = await requireUser(ctx)
+    const body = await readJson(ctx.request, 16_000)
+    const idea = typeof body.idea === 'string' ? body.idea.trim() : ''
+    if (!idea) throw new ApiError(400, 'Write an idea for the video.', { code: 'invalid_idea' })
+
+    const aspectRatio = ['9:16', '1:1', '16:9'].includes(body.aspectRatio) ? body.aspectRatio : '9:16'
+    const durationSeconds = Number.isFinite(body.durationSeconds) ? Math.round(body.durationSeconds) : 30
+
+    if (!ctx.env.OPENAI_API_KEY) {
+      throw new ApiError(503, 'AI generation is not set up on this deployment. The operator needs to set OPENAI_API_KEY.', {
+        code: 'not_configured', missing: ['OPENAI_API_KEY'],
+      })
+    }
+
+    await enforceRateLimit(ctx.env, `video-project:generate:${user.id}`, 10, 600, 'You have generated too many projects recently. Try again later.')
+
+    const prompt = `Create a short video project from this idea: ${idea}
+Return only valid JSON with this shape:
+{
+  "title": "string",
+  "objective": "string",
+  "audience": "string",
+  "aspectRatio": "${aspectRatio}",
+  "durationSeconds": ${durationSeconds},
+  "script": "string",
+  "scenes": [{"sceneId":"s1","startSeconds":0,"endSeconds":5,"caption":"string"}]
+}
+Rules: scenes must fit within durationSeconds, not overlap, and end after start.`
+
+    let response
+    try {
+      response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ctx.env.OPENAI_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          messages: [{ role: 'user', content: prompt }],
+          response_format: { type: 'json_object' },
+          temperature: 0.7,
+        }),
+        signal: AbortSignal.timeout(60_000),
+      })
+    } catch (error) {
+      throw new ApiError(502, `Could not reach the AI service: ${error?.message || error}`, { code: 'unreachable' })
+    }
+    const text = await response.text().catch(() => '')
+    let data = null
+    try { data = text ? JSON.parse(text) : null } catch { data = null }
+    if (!response.ok) {
+      throw new ApiError(502, `The AI service returned ${response.status}.`, { code: 'upstream' })
+    }
+    const content = data?.choices?.[0]?.message?.content
+    let generated = null
+    try { generated = typeof content === 'string' ? JSON.parse(content) : null } catch { generated = null }
+    if (!generated || typeof generated !== 'object') {
+      throw new ApiError(502, 'The AI service did not return a valid project.', { code: 'invalid_generation' })
+    }
+
+    const { value, errors } = validateVideoProject({ ...generated, aspectRatio, durationSeconds })
+    if (errors.length) {
+      throw new ApiError(502, errors.join(' '), { code: 'invalid_generation' })
+    }
+
+    const id = await insertProject(ctx, user, value)
+    await audit(ctx.env, {
+      userId: user.id, action: 'video_project.generate', detail: value.title, ip: clientIp(ctx.request),
+    })
     const project = await loadProject(ctx.env, id, user.id)
     return json({ project }, 201)
   })

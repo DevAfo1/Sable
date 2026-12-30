@@ -20,13 +20,12 @@ export function videoStudioPage() {
     if (!text) { error.textContent = 'Write an idea for the video.'; error.hidden = false; idea.focus(); return }
     createButton.disabled = true
     try {
-      const created = await api('/api/video-projects', {
+      const created = await api('/api/video-projects/generate', {
         method: 'POST',
         body: {
-          title: text.slice(0, 80),
+          idea: text,
           aspectRatio: aspectRatio.value,
           durationSeconds: Number(durationSeconds.value) || 30,
-          script: text,
         },
       })
       const projectId = created.project.projectId

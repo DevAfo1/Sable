@@ -4365,6 +4365,15 @@ await test('video project: restore version replaces project and keeps versions',
 })
 
 
+await test('video project generate: not configured without OPENAI_API_KEY', async () => {
+  const user = await register('VP Generate User', 'vp-generate@example.test', { ip: 'ip-vp-generate' })
+  const noKeyEnv = { ...env, OPENAI_API_KEY: undefined }
+  const res = await call('POST', '/api/video-projects/generate', { cookie: user.cookie, ip: 'ip-vp-generate', withEnv: noKeyEnv, body: { idea: 'a launch teaser' } })
+  assert.equal(res.status, 503, res.text)
+  assert.equal(res.data.code, 'not_configured')
+})
+
+
 await test('pixabay search: not configured without PIXABAY_API_KEY', async () => {
   const user = await register('Pixabay User', 'pixabay-user@example.test', { ip: 'ip-pixabay-user' })
   const noKeyEnv = { ...env, PIXABAY_API_KEY: undefined }
