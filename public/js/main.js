@@ -20,6 +20,7 @@ import { deploymentsPage } from './pages/deployments.js'
 import { videoPage } from './pages/video.js'
 import { imagesPage } from './pages/images.js'
 import { videoProjectsPage } from './pages/video-projects.js'
+import { videoStudioPage } from './pages/video-studio.js'
 
 const DEFAULT_TITLE = 'Sable — One quiet workspace for thinking and building with AI'
 const DEFAULT_DESCRIPTION = 'Sable is a private, model-agnostic AI workspace. Bring your own provider, keep your conversations and projects in one calm place.'
@@ -184,6 +185,13 @@ const routes = [
     title: 'Video projects · Sable',
     description: 'Create, edit, and export canonical video projects.',
     render: () => videoProjectsPage(),
+  },
+  {
+    pattern: /^\/app\/video-studio\/?$/,
+    private: true,
+    title: 'Video studio · Sable',
+    description: 'Turn an idea into a canonical video project.',
+    render: () => videoStudioPage(),
   },
   {
     pattern: /^\/app\/projects\/?$/,

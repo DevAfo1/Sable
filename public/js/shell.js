@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { key: 'deployments', label: 'Deployments', href: '/app/deployments', iconName: 'upload' },
   { key: 'video', label: 'Video', href: '/app/video', iconName: 'video' },
   { key: 'video-projects', label: 'Video projects', href: '/app/video-projects', iconName: 'video' },
+  { key: 'video-studio', label: 'Video studio', href: '/app/video-studio', iconName: 'video' },
   { key: 'images', label: 'Images', href: '/app/images', iconName: 'image' },
   { key: 'projects', label: 'Projects', href: '/app/projects', iconName: 'folder' },
   { key: 'models', label: 'Models', href: '/app/models', iconName: 'cpu' },
