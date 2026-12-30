@@ -120,8 +120,11 @@ export function videoProjectsPage() {
           }
         })
         return h('div', { class: 'card', style: { padding: '8px', marginBottom: '8px' } },
-          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-            h('span', null, item.name),
+          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', justifyContent: 'space-between' } },
+            h('div', null,
+              h('strong', null, item.name),
+              h('div', { class: 'hint' }, `${item.attribution} · ${item.license}`),
+            ),
             useButton,
           ),
         )
