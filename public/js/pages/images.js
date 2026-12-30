@@ -14,10 +14,6 @@ export function imagesPage() {
     h('option', { value: '1024x1792' }, 'Portrait (1024×1792)'),
     h('option', { value: '1792x1024' }, 'Landscape (1792×1024)'),
   )
-  const quality = h('select', { class: 'input', id: 'image-quality' },
-    h('option', { value: 'standard' }, 'Standard'),
-    h('option', { value: 'hd' }, 'HD'),
-  )
   const error = h('div', { class: 'form-error', role: 'alert', hidden: true })
   const submit = h('button', { class: 'btn btn-primary btn-lg', type: 'button' }, 'Generate image', icon('sparkles', 17))
   const result = h('div', { class: 'image-result', hidden: true })
@@ -30,7 +26,7 @@ export function imagesPage() {
     submit.disabled = true
     submit.replaceChildren('Generating…')
     try {
-      const data = await api('/api/images', { method: 'POST', body: { prompt: prompt.value, size: size.value, quality: quality.value } })
+      const data = await api('/api/images', { method: 'POST', body: { prompt: prompt.value, size: size.value } })
       const image = data.image
       result.replaceChildren(
         h('img', { src: image.dataUrl, alt: image.prompt, style: { maxWidth: '100%', borderRadius: '12px' } }),
@@ -60,10 +56,7 @@ export function imagesPage() {
       setup,
       error,
       h('div', { class: 'field' }, h('label', { for: 'image-prompt' }, 'Prompt'), prompt),
-      h('div', { class: 'field-row', style: { display: 'flex', gap: '12px', flexWrap: 'wrap' } },
-        h('div', { class: 'field', style: { flex: '1' } }, h('label', { for: 'image-size' }, 'Size'), size),
-        h('div', { class: 'field', style: { flex: '1' } }, h('label', { for: 'image-quality' }, 'Quality'), quality),
-      ),
+      h('div', { class: 'field' }, h('label', { for: 'image-size' }, 'Size'), size),
       submit,
       result,
     ),

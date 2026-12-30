@@ -11,7 +11,6 @@ const MAX_PROMPT_CHARS = 2000
 const CREATE_LIMIT = 10
 const CREATE_WINDOW_SECONDS = 600
 const ALLOWED_SIZES = new Set(['1024x1024', '1024x1792', '1792x1024'])
-const ALLOWED_QUALITIES = new Set(['standard', 'hd'])
 
 function parseBody(body) {
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
@@ -20,15 +19,14 @@ function parseBody(body) {
     throw new ApiError(400, `Keep the prompt to ${MAX_PROMPT_CHARS} characters or fewer.`, { code: 'invalid_prompt' })
   }
   const size = ALLOWED_SIZES.has(body.size) ? body.size : '1024x1024'
-  const quality = ALLOWED_QUALITIES.has(body.quality) ? body.quality : 'standard'
-  return { prompt, size, quality }
+  return { prompt, size }
 }
 
 export function registerImageRoutes(router) {
   router.post('/api/images', async (ctx) => {
     const user = await requireUser(ctx)
     const body = await readJson(ctx.request, 8_000)
-    const { prompt, size, quality } = parseBody(body)
+    const { prompt, size } = parseBody(body)
 
     if (!ctx.env.OPENAI_API_KEY) {
       throw new ApiError(503, 'Image generation is not set up on this deployment. The operator needs to set OPENAI_API_KEY.', {
@@ -55,7 +53,6 @@ export function registerImageRoutes(router) {
           prompt,
           n: 1,
           size,
-          quality,
           response_format: 'b64_json',
         }),
         signal: AbortSignal.timeout(120_000),
@@ -81,7 +78,7 @@ export function registerImageRoutes(router) {
     const revisedPrompt = typeof entry?.revised_prompt === 'string' ? entry.revised_prompt : prompt
 
     await audit(ctx.env, {
-      userId: user.id, action: 'image.create', detail: `dall-e-3, ${size}, ${quality}`, ip: clientIp(ctx.request),
+      userId: user.id, action: 'image.create', detail: `dall-e-3, ${size}`, ip: clientIp(ctx.request),
     })
 
     return json({
@@ -89,7 +86,6 @@ export function registerImageRoutes(router) {
         dataUrl: `data:image/png;base64,${b64}`,
         prompt: revisedPrompt,
         size,
-        quality,
         createdAt: Date.now(),
       },
     })

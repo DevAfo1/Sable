@@ -4187,7 +4187,7 @@ await test('image generation: calls OpenAI and returns a data URL', async () => 
   const user = await register('Image User', 'image-user@example.test', { ip: 'ip-image-user' })
   clearStubs()
   stubReply('api.openai.com/v1/images/generations', { status: 200, body: { data: [{ b64_json: 'AAAA', revised_prompt: 'a revised prompt' }] } })
-  const res = await call('POST', '/api/images', { cookie: user.cookie, ip: 'ip-image-user', body: { prompt: 'a lantern', size: '1024x1024', quality: 'hd' } })
+  const res = await call('POST', '/api/images', { cookie: user.cookie, ip: 'ip-image-user', body: { prompt: 'a lantern', size: '1024x1024' } })
   assert.equal(res.status, 200, res.text)
   assert.match(res.data.image.dataUrl, /^data:image\/png;base64,AAAA$/)
   assert.equal(res.data.image.prompt, 'a revised prompt')
