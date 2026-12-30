@@ -30,7 +30,7 @@ Sable is a private, model-agnostic AI workspace that runs on Cloudflare Workers 
 ## Not built yet (deferred, not simulated)
 
 - Social/OAuth sign-in and password-reset emails (email confirmation exists, but backed by a real email provider — see below)
-- Server-side code execution, languages other than JavaScript in the workbench, npm packages, a terminal or a multi-file code editor in the workbench (the Sable Code workbench runs JavaScript only, in your browser, and the GitHub browser imports one text file at a time into that one draft; the Sites builder edits three static files but runs nothing on the server)
+- Server-side code execution now has a multi-file workspace and an execution adapter, but it still needs a separately configured sandbox service (`SANDBOX_URL` + `SANDBOX_TOKEN`); without it, Run reports "not set up". Languages other than those the sandbox supports, npm packages and a terminal depend on that service. The in-browser workbench still runs JavaScript only.
 - AI-generated sites or apps (Sites starts from four original static starter templates; no model writes, edits or reviews your files)
 - Exporting or deploying a site outside Sable: Sites publishes only at a public `/sites/<slug>` link on this deployment, and a site's own scripts cannot make network requests or store data in the browser (by design)
 - Writing to GitHub: commits, branches, pull requests or pushes from Sable (repository import is read-only)
@@ -83,6 +83,8 @@ Provider credentials are **server secrets**. Set them in the host's secret setti
 | `GROQ_API_KEY` | Groq | Llama 3.3 70B; free tier with limits |
 | `OPENROUTER_API_KEY` | OpenRouter | Llama 3.3 70B free variant; limits vary |
 | `OLLAMA_BASE_URL` | Ollama | Public HTTPS base URL of your Ollama server (no `/v1`; Sable appends it) |
+| `SANDBOX_URL` | Code workspace | Base URL of a separate sandbox service that runs user code (optional) |
+| `SANDBOX_TOKEN` | Code workspace | Bearer token for the sandbox service (optional) |
 
 `.env.example` lists the same names for reference only. It is not read by the Worker and must never hold real values.
 

@@ -787,3 +787,17 @@
   .sb-code { height: 280px; }
   .sb-frame { height: 300px; }
 }
+
+/* Server code workspace */
+.workspace-panel { border: 1px solid var(--border, #d0d0d0); border-radius: 12px; padding: 12px; margin: 12px 0; display: grid; gap: 8px; background: var(--surface, #fff); }
+.workspace-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.workspace-status { font-size: 12px; opacity: .75; }
+.workspace-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.workspace-body { display: grid; grid-template-columns: 180px 1fr; gap: 8px; min-height: 160px; }
+.workspace-file-list { list-style: none; margin: 0; padding: 0; overflow: auto; border: 1px solid var(--border, #d0d0d0); border-radius: 8px; }
+.workspace-file-btn { width: 100%; text-align: left; background: none; border: 0; padding: 6px 8px; cursor: pointer; font-size: 13px; }
+.workspace-file-btn:hover { background: var(--hover, #f2f2f2); }
+.workspace-editor { width: 100%; min-height: 200px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; border: 1px solid var(--border, #d0d0d0); border-radius: 8px; padding: 8px; resize: vertical; }
+.workspace-output { margin: 0; padding: 8px; background: #111; color: #eee; border-radius: 8px; min-height: 40px; font-size: 12px; overflow: auto; white-space: pre-wrap; }
+.workspace-runcmd { flex: 1; min-width: 120px; font-family: ui-monospace, monospace; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border, #d0d0d0); }
+.workspace-newfile { flex: 1; min-width: 120px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border, #d0d0d0); }

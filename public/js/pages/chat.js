@@ -7,6 +7,7 @@ import { workspaceShell, refreshRecents } from '../shell.js'
 import { navigate } from '../router.js'
 import { attachSwipe, haptic, prefersReducedMotion } from '../gestures.js'
 import { createWorkbench, enhanceCodeBlocks } from '../workbench.js'
+import { createWorkspace } from '../workspace.js'
 
 const ATTACHMENT_EXTENSIONS = new Set([
   'txt', 'md', 'markdown', 'csv', 'json', 'log', 'yml', 'yaml', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'rb', 'go',
@@ -1622,6 +1623,7 @@ export async function chatPage({ surface, id }) {
   // Sable Code only: the workbench (JavaScript editor, in-browser sandbox,
   // diffs). The draft is fetched before the conversation renders so code-block
   // "Diff with scratchpad" buttons and the panel open with the saved text.
+  let workspace = null
   if (surface === 'code') {
     let savedDraft = ''
     try {
@@ -1635,9 +1637,10 @@ export async function chatPage({ surface, id }) {
       startOpen: savedDraft.length > 0,
       onSave: async (content) => { await api('/api/code/draft', { method: 'PUT', body: { content } }) },
     })
+    workspace = createWorkspace()
   }
 
-  const pageBody = h('div', { class: 'chat-page' }, chatScroll, workbench ? workbench.el : null, composerDock)
+  const pageBody = h('div', { class: 'chat-page' }, chatScroll, workbench ? workbench.el : null, workspace ? workspace.el : null, composerDock)
 
   // Scrolling or tapping elsewhere dismisses open panels and menus.
   chatScroll.addEventListener('scroll', () => { closeAllPanels() }, { passive: true })

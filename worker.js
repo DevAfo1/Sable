@@ -6,6 +6,7 @@ import { registerChatRoutes } from './routes/chat.js'
 import { registerProjectRoutes } from './routes/projects.js'
 import { registerIntegrationRoutes } from './routes/integrations.js'
 import { registerCodeRoutes } from './routes/code.js'
+import { registerWorkspaceRoutes } from './routes/workspace.js'
 import { registerRepoRoutes } from './routes/repos.js'
 import { registerSiteRoutes, servePublishedSite, serveSitePreview } from './routes/sites.js'
 import { registerSkillRoutes } from './routes/skills.js'
@@ -16,6 +17,7 @@ registerChatRoutes(router)
 registerProjectRoutes(router)
 registerIntegrationRoutes(router)
 registerCodeRoutes(router)
+registerWorkspaceRoutes(router)
 registerRepoRoutes(router)
 registerSiteRoutes(router)
 registerSkillRoutes(router)
