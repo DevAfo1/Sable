@@ -48,6 +48,8 @@ export function videoProjectsPage() {
     const saveButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Save')
     const exportButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Export OpenReel')
     const deleteButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Delete')
+    const versionsButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Versions')
+    const versionsBox = h('div', { class: 'video-versions', hidden: true })
 
     saveButton.addEventListener('click', async () => {
       try {
@@ -70,6 +72,39 @@ export function videoProjectsPage() {
         await load()
       } catch (failure) {
         toast(failure?.message || 'Could not delete project.', 'error')
+      }
+    })
+
+    versionsButton.addEventListener('click', async () => {
+      versionsBox.hidden = !versionsBox.hidden
+      if (versionsBox.hidden) return
+      versionsBox.replaceChildren(h('p', { class: 'hint' }, 'Loading versions…'))
+      try {
+        const data = await api(`/api/video-projects/${encodeURIComponent(project.projectId)}/versions`)
+        const versions = data.versions || []
+        if (!versions.length) {
+          versionsBox.replaceChildren(h('p', { class: 'hint' }, 'No saved versions.'))
+          return
+        }
+        versionsBox.replaceChildren(...versions.map((version) => {
+          const restoreButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Restore')
+          restoreButton.addEventListener('click', async () => {
+            if (!window.confirm('Replace this project with the selected version?')) return
+            try {
+              await api(`/api/video-projects/${encodeURIComponent(project.projectId)}/versions/${encodeURIComponent(version.versionId)}/restore`, { method: 'POST' })
+              toast('Project restored.', 'success')
+              await load()
+            } catch (failure) {
+              toast(failure?.message || 'Could not restore version.', 'error')
+            }
+          })
+          return h('div', { class: 'hint', style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '4px' } },
+            h('span', null, version.name || version.versionId),
+            restoreButton,
+          )
+        }))
+      } catch (failure) {
+        versionsBox.replaceChildren(h('p', { class: 'form-error' }, failure?.message || 'Could not load versions.'))
       }
     })
 
@@ -98,7 +133,9 @@ export function videoProjectsPage() {
         saveButton,
         exportButton,
         deleteButton,
+        versionsButton,
       ),
+      versionsBox,
     )
   }
 

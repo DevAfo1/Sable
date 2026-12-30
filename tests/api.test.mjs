@@ -4331,6 +4331,40 @@ await test('video project: owner scoping hides projects from other users', async
 })
 
 
+await test('video project: restore version replaces project and keeps versions', async () => {
+  const user = await register('VP Restore User', 'vp-restore@example.test', { ip: 'ip-vp-restore' })
+  const create = await call('POST', '/api/video-projects', {
+    cookie: user.cookie, ip: 'ip-vp-restore',
+    body: { title: 'Original', aspectRatio: '16:9', durationSeconds: 10, script: 'first' },
+  })
+  assert.equal(create.status, 201, create.text)
+  const projectId = create.data.project.projectId
+
+  const version = await call('POST', `/api/video-projects/${encodeURIComponent(projectId)}/versions`, {
+    cookie: user.cookie, ip: 'ip-vp-restore', body: { name: 'First snapshot' },
+  })
+  assert.equal(version.status, 201, version.text)
+  const versionId = version.data.version.versionId
+
+  const updated = await call('PATCH', `/api/video-projects/${encodeURIComponent(projectId)}`, {
+    cookie: user.cookie, ip: 'ip-vp-restore', body: { title: 'Changed', script: 'second' },
+  })
+  assert.equal(updated.status, 200, updated.text)
+  assert.equal(updated.data.project.title, 'Changed')
+
+  const restored = await call('POST', `/api/video-projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}/restore`, {
+    cookie: user.cookie, ip: 'ip-vp-restore',
+  })
+  assert.equal(restored.status, 200, restored.text)
+  assert.equal(restored.data.project.title, 'Original')
+  assert.equal(restored.data.project.script, 'first')
+
+  const versions = await call('GET', `/api/video-projects/${encodeURIComponent(projectId)}/versions`, { cookie: user.cookie, ip: 'ip-vp-restore' })
+  assert.equal(versions.status, 200, versions.text)
+  assert.equal(versions.data.versions.length, 1)
+})
+
+
 await test('pixabay search: not configured without PIXABAY_API_KEY', async () => {
   const user = await register('Pixabay User', 'pixabay-user@example.test', { ip: 'ip-pixabay-user' })
   const noKeyEnv = { ...env, PIXABAY_API_KEY: undefined }
