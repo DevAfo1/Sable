@@ -4152,6 +4152,36 @@ await test('search: finds conversations, projects, files and sites by keyword', 
 })
 
 
+
+await test('password reset: request email, reset password, sign in with new password', async () => {
+  const email = 'reset-user@example.test'
+  await register('Reset User', email, { ip: 'ip-reset-user' })
+  const forgot = await call('POST', '/api/auth/forgot-password', { ip: 'ip-reset-user', body: { email } })
+  assert.equal(forgot.status, 202, forgot.text)
+  const token = tokenFromLastEmail(email, '/reset-password')
+  assert.ok(token, 'a reset email was sent')
+  const reset = await call('POST', '/api/auth/reset-password', { ip: 'ip-reset-user', body: { token, newPassword: 'Another quiet meadow 99!' } })
+  assert.equal(reset.status, 200, reset.text)
+  assert.ok(reset.data.user)
+  // old password no longer works
+  const oldLogin = await call('POST', '/api/auth/login', { ip: 'ip-reset-user', body: { email, password: PASSWORD } })
+  assert.equal(oldLogin.status, 401, oldLogin.text)
+  // new password works
+  const newLogin = await call('POST', '/api/auth/login', { ip: 'ip-reset-user', body: { email, password: 'Another quiet meadow 99!' } })
+  assert.equal(newLogin.status, 200, newLogin.text)
+  // spent token is rejected
+  const again = await call('POST', '/api/auth/reset-password', { ip: 'ip-reset-user', body: { token, newPassword: 'Yet another meadow 77!' } })
+  assert.equal(again.status, 400, again.text)
+})
+
+await test('password reset: unknown address still replies 202 without sending', async () => {
+  const before = emailsTo('nobody-reset@example.test').length
+  const forgot = await call('POST', '/api/auth/forgot-password', { ip: 'ip-reset-nobody', body: { email: 'nobody-reset@example.test' } })
+  assert.equal(forgot.status, 202, forgot.text)
+  assert.equal(emailsTo('nobody-reset@example.test').length, before)
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch

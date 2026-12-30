@@ -96,9 +96,10 @@ export function loginPage() {
     resendBox,
     h('div', { class: 'field' }, h('label', { for: 'login-email' }, 'Email'), email),
     h('div', { class: 'field' }, h('label', { for: 'login-password' }, 'Password'), password),
+    h('p', { class: 'auth-alt', style: { marginTop: '-6px', marginBottom: '14px', textAlign: 'right' } }, h('a', { class: 'link', href: '/forgot-password', 'data-link': '' }, 'Forgot password?')),
     submit,
     h('p', { class: 'auth-alt' }, 'New to Sable? ', h('a', { class: 'link-accent', href: `/signup${next ? `?next=${encodeURIComponent(next)}` : ''}`, 'data-link': '' }, 'Create an account')),
-    h('p', { class: 'auth-foot' }, 'New accounts confirm their email before signing in. Password resets by email aren’t available yet — once signed in, you can change your password in Settings.'),
+    h('p', { class: 'auth-foot' }, 'New accounts confirm their email before signing in. Forgot your password? Use the link above to reset it by email.'),
   )
 
   async function handleSubmit(event) {
@@ -284,6 +285,59 @@ export function signupPage() {
       'Bring OpenAI, Groq, OpenRouter or your own Ollama',
       'Buffy for everyday thinking, Chat for focused work, Code for programming',
       'Delete your account and data in one step',
+    ],
+  })
+}
+
+export function forgotPasswordPage() {
+  const email = h('input', { class: 'input', id: 'forgot-email', name: 'email', type: 'email', autocomplete: 'email', inputmode: 'email', required: true, placeholder: 'you@example.com' })
+  const error = errorBox()
+  const submit = h('button', { class: 'btn btn-primary btn-lg', type: 'submit' }, 'Send reset link', icon('arrowright', 17))
+
+  const form = h('form', { novalidate: true, onSubmit: handleSubmit },
+    h('h1', null, 'Reset your password.'),
+    h('p', { class: 'auth-sub' }, 'Enter the email on your account and we will send a one-time link to choose a new password.'),
+    error.el,
+    h('div', { class: 'field' }, h('label', { for: 'forgot-email' }, 'Email'), email),
+    submit,
+    h('p', { class: 'auth-alt' }, 'Remembered it? ', h('a', { class: 'link-accent', href: '/login', 'data-link': '' }, 'Sign in')),
+  )
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    error.hide()
+    if (!email.value.trim()) {
+      error.show('Enter your email address.')
+      email.focus()
+      return
+    }
+    submit.disabled = true
+    submit.replaceChildren('Sending…')
+    try {
+      const data = await api('/api/auth/forgot-password', { method: 'POST', body: { email: email.value } })
+      form.replaceChildren(
+        h('h1', null, 'Check your inbox.'),
+        h('p', { class: 'auth-sub' }, data?.message || 'If that address has an account, a password reset link is on its way.'),
+        h('div', { class: 'notice notice-accent', style: { marginBottom: '16px' } }, icon('mail', 17), h('div', null, 'Open the link within 1 hour to choose a new password. If an account exists for that address, the email explains what to do next.')),
+        h('p', { class: 'auth-alt', style: { marginTop: '18px' } }, h('a', { class: 'link-accent', href: '/login', 'data-link': '' }, 'Go to sign in')),
+      )
+      focusHeading(form)
+    } catch (failure) {
+      error.show(failure.message || 'We could not send the email right now. Try again in a few minutes.')
+      submit.disabled = false
+      submit.replaceChildren('Send reset link', icon('arrowright', 17))
+    }
+  }
+
+  function focusHeading(f) { const heading = f.querySelector('h1'); if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }) } }
+
+  return authLayout({
+    form,
+    quote: 'A calm place for the thinking that comes before the work.',
+    points: [
+      'Streaming replies from the model provider you choose',
+      'Projects that keep related threads together',
+      'No analytics, no session replay, no ads — ever',
     ],
   })
 }

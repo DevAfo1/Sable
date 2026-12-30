@@ -8,8 +8,8 @@ import { landingPage } from './pages/site.js'
 import {
   docsPage, blogPage, blogPostPage, trustPage, privacyPage, termsPage, cookiesPage, refundPolicyPage, notFoundPage,
 } from './pages/content.js'
-import { loginPage, signupPage } from './pages/auth.js'
-import { verifyEmailPage, confirmDeletionPage } from './pages/verify.js'
+import { loginPage, signupPage, forgotPasswordPage } from './pages/auth.js'
+import { verifyEmailPage, confirmDeletionPage, resetPasswordPage } from './pages/verify.js'
 import { chatPage } from './pages/chat.js'
 import { projectsPage, projectDetailPage } from './pages/projects.js'
 import { modelsPage } from './pages/models.js'
@@ -107,6 +107,19 @@ const routes = [
     title: 'Confirm your email · Sable',
     description: 'Confirm the email address for your Sable account to finish setting it up.',
     render: () => verifyEmailPage(),
+  },
+  {
+    pattern: /^\/forgot-password\/?$/,
+    publicOnly: true,
+    title: 'Forgot password · Sable',
+    description: 'Request a link to reset your Sable password.',
+    render: () => forgotPasswordPage(),
+  },
+  {
+    pattern: /^\/reset-password\/?$/,
+    title: 'Reset password · Sable',
+    description: 'Choose a new password for your Sable account.',
+    render: () => resetPasswordPage(),
   },
   {
     pattern: /^\/confirm-deletion\/?$/,

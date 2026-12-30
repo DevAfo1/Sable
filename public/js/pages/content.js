@@ -210,7 +210,7 @@ export function docsPage() {
     H2('limitations', 'Limitations and roadmap'),
     P('Being explicit about the boundary is part of the product. The following are ', h('strong', null, 'not'), ' available in this release:'),
     UL(
-      'Google or GitHub sign-in, and emailed password resets. Password changes work from Settings while signed in.',
+      'Google or GitHub sign-in. Password changes work from Settings while signed in; password resets by email are available from the sign-in page.',
       'Reading images or PDFs with text-only models. Images and PDFs work only with a model that supports them (GPT-4o mini in this release); the Groq, OpenRouter and Ollama models accept text attachments only. Word, Excel and PowerPoint files are different: their text is extracted on the server, so every model can read them, but formatting, images, charts and macros are not sent.',
       'Office formats beyond DOCX, XLSX and PPTX: legacy .doc, .xls and .ppt files, password-protected files, and OCR for scanned or image-only documents are not supported.',
       'Confirmed live image or PDF answers in the development preview. The preview has no provider API key and no outbound network, so picking, checking and attaching files can be tried there, but the actual read by GPT-4o mini is unverified until OPENAI_API_KEY is set on a published site. No stub or fake model reply is shown in its place.',
@@ -328,7 +328,7 @@ Every query for conversations, messages, projects, preferences and usage include
 
 The same thinking went into email confirmation. A sign-up form that says "that address is already taken" is a free tool for anyone who wants to learn who has an account here, so ours never says it: new and existing addresses get the same reply, and an existing account simply receives a note that someone tried. Confirmation and account-deletion links are single-use, expire, and only act when you press the button on the page, because mail scanners follow links on their own.
 
-Honesty includes the gaps. Emailed password resets are not built yet, so account recovery is limited to changing a password while signed in, and sign-up stays switched off until the operator configures email delivery. These are the next items on our list, and they will be described here when they ship.`,
+Honesty includes the gaps. Password resets by email are now available from the sign-in page when email delivery is configured; sign-up stays switched off until the operator configures email delivery. These are the next items on our list, and they will be described here when they ship.`,
   },
 ]
 

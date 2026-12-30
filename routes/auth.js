@@ -6,13 +6,14 @@ import {
   passwordProblem, randomToken, requireUser, sha256Hex, verifyPassword,
 } from '../lib/security.js'
 import {
-  accountExistsEmail, deletionEmail, mailConfigured, sendEmail, verificationEmail,
+  accountExistsEmail, deletionEmail, mailConfigured, passwordResetEmail, sendEmail, verificationEmail,
 } from '../lib/mail.js'
 
 const LOCK_THRESHOLD = 5
 const LOCK_MS = 15 * 60 * 1000
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000
 const DELETE_TTL_MS = 30 * 60 * 1000
+const RESET_TTL_MS = 60 * 60 * 1000
 // Used only to equalise work when an email is unknown.
 const DUMMY_SALT = 'AAAAAAAAAAAAAAAAAAAAAA'
 const DUMMY_HASH = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
@@ -21,6 +22,8 @@ const DUMMY_HASH = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 // address belongs to an account, so neither endpoint can be used to find out.
 const SIGNUP_REPLY = 'If that address can be used for a new account, a confirmation link is on its way. Check your inbox and spam folder.'
 const RESEND_REPLY = 'If that address has an account waiting for confirmation, a new link is on its way. Check your inbox and spam folder.'
+const FORGOT_REPLY = 'If that address has an account, a password reset link is on its way. Check your inbox and spam folder.'
+const RESET_DONE = 'Your password has been reset. You are signed in.'
 const MAIL_UNAVAILABLE = 'Email delivery is not set up on this deployment yet, so this cannot be done right now. The operator needs to configure it.'
 const SIGNUP_MAIL_FAILED = 'We could not send the confirmation email right now. Try again in a few minutes.'
 const TOKEN_INVALID = 'That link has expired or was already used. Request a new one and try again.'
@@ -203,6 +206,59 @@ export function registerAuthRoutes(router) {
       }
     }
     return json({ ok: true, message: RESEND_REPLY }, 202)
+  })
+
+  router.post('/api/auth/forgot-password', async (ctx) => {
+    const { request, env, url } = ctx
+    const ip = clientIp(request)
+    await enforceLimit(env, `forgot:ip:${ip}`, 10, 600)
+    const body = await readJson(request)
+    const email = normalizeEmail(body.email)
+    if (!email) throw new ApiError(400, 'Enter a valid email address.')
+    if (!mailConfigured(env)) throw new ApiError(503, MAIL_UNAVAILABLE)
+    await enforceLimit(env, `forgot:email:${await emailLimitKey(email)}`, 3, 900)
+
+    const row = await env.DB.prepare('SELECT id, display_name FROM users WHERE email = ?').bind(email).first()
+    if (row) {
+      try {
+        const token = await issueToken(env, row.id, email, 'reset', RESET_TTL_MS)
+        await sendEmail(env, { to: email, ...passwordResetEmail({ link: linkTo(url, '/reset-password', token), displayName: row.display_name }) })
+        await audit(env, { userId: row.id, action: 'password.reset_requested', ip })
+      } catch (error) {
+        console.error('password reset email failed', error)
+        throw new ApiError(503, 'We could not send the email right now. Try again in a few minutes.')
+      }
+    }
+    return json({ ok: true, message: FORGOT_REPLY }, 202)
+  })
+
+  router.post('/api/auth/reset-password', async (ctx) => {
+    const { request, env, url } = ctx
+    const ip = clientIp(request)
+    await enforceLimit(env, `reset:ip:${ip}`, 20, 600)
+    const body = await readJson(request)
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : ''
+    const problem = passwordProblem(newPassword)
+    if (problem) throw new ApiError(400, problem)
+    const record = await consumeToken(env, body.token, 'reset')
+    if (!record) throw new ApiError(400, TOKEN_INVALID, { code: 'token_invalid' })
+    const row = await env.DB.prepare('SELECT id, email, display_name, created_at FROM users WHERE id = ?').bind(record.user_id).first()
+    if (!row) throw new ApiError(400, TOKEN_INVALID, { code: 'token_invalid' })
+    if (record.email !== row.email) throw new ApiError(400, TOKEN_INVALID, { code: 'token_invalid' })
+
+    const { hash, salt } = await hashPassword(newPassword)
+    const session = await createSession(env, request, row.id)
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET password_hash = ?, password_salt = ?, failed_attempts = 0, locked_until = NULL WHERE id = ?').bind(hash, salt, row.id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(row.id, await sha256Hex(session)),
+      env.DB.prepare("DELETE FROM email_tokens WHERE user_id = ? AND purpose = 'reset' AND used_at IS NULL").bind(row.id),
+    ])
+    await audit(env, { userId: row.id, action: 'password.reset', ip })
+    return json(
+      { user: { id: row.id, email: row.email, displayName: row.display_name, createdAt: row.created_at }, message: RESET_DONE },
+      200,
+      { 'Set-Cookie': sessionCookie(session, url, SESSION_TTL_SECONDS) },
+    )
   })
 
   router.post('/api/auth/verify-email', async (ctx) => {

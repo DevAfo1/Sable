@@ -32,7 +32,7 @@ Sable is a private, model-agnostic AI workspace that runs on Cloudflare Workers 
 
 ## Not built yet (deferred, not simulated)
 
-- Social/OAuth sign-in and password-reset emails (email confirmation exists, but backed by a real email provider — see below)
+- Social/OAuth sign-in (email confirmation and password-reset emails are live, backed by a real email provider — see below)
 - Server-side code execution, languages other than JavaScript in the workbench, npm packages, a terminal or a multi-file code editor in the workbench (the Sable Code workbench runs JavaScript only, in your browser, and the GitHub browser imports one text file at a time into that one draft; the Sites builder edits three static files but runs nothing on the server)
 - AI-generated sites or apps (Sites starts from four original static starter templates; no model writes, edits or reviews your files)
 - Deploying a site to another host or turning on GitHub Pages: a site publishes at a public `/sites/<slug>` link on this deployment and can be exported as one commit to a public GitHub repository you own; serving it from there is up to you, and a site's own scripts cannot make network requests or store data in the browser (by design)

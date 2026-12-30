@@ -178,3 +178,58 @@ export function confirmDeletionPage() {
 
   return shell(form)
 }
+
+/* --------------------------- Reset password ---------------------------- */
+
+export function resetPasswordPage() {
+  const token = tokenFromUrl()
+  const error = errorLine()
+  const password = h('input', { class: 'input', id: 'reset-password', name: 'password', type: 'password', autocomplete: 'new-password', required: true, minlength: '10', maxlength: '200', placeholder: 'At least 10 characters' })
+  const confirm = h('input', { class: 'input', id: 'reset-confirm', name: 'confirm', type: 'password', autocomplete: 'new-password', required: true, placeholder: 'Repeat the new password' })
+  const button = h('button', { class: 'btn btn-primary btn-lg', type: 'button' }, 'Choose new password', icon('arrowright', 17))
+  const form = h('div', null, h('h1', null, 'Choose a new password.'), h('p', { class: 'auth-sub' }, 'One click and your password is changed. Other sessions are signed out.'))
+
+  if (!token) {
+    form.append(
+      notice('warn', h('strong', null, 'This link is missing its code. '), 'Open the full link from the email, or request a new reset link.'),
+      h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } }, h('a', { class: 'btn btn-primary', href: '/forgot-password', 'data-link': '' }, 'Request a new link'), h('a', { class: 'btn btn-secondary', href: '/login', 'data-link': '' }, 'Go to sign in')),
+    )
+    return shell(form)
+  }
+
+  form.append(
+    h('div', { class: 'notice notice-accent', style: { marginBottom: '18px' } }, icon('mail', 17), h('div', null, 'For your safety this page does nothing until you press the button below.')),
+    h('div', { class: 'field' }, h('label', { for: 'reset-password' }, 'New password'), password),
+    h('div', { class: 'field' }, h('label', { for: 'reset-confirm' }, 'Repeat new password'), confirm),
+    error.el,
+    button,
+    h('p', { class: 'auth-foot', style: { textAlign: 'left', marginTop: '16px' } }, 'The link works once and expires 1 hour after it was sent.'),
+  )
+
+  button.addEventListener('click', async () => {
+    error.el.hidden = true
+    if (password.value.length < 10) { error.show('Use a password of at least 10 characters.'); password.focus(); return }
+    if (password.value !== confirm.value) { error.show('The two passwords do not match.'); confirm.focus(); return }
+    button.disabled = true
+    button.replaceChildren('Saving…')
+    try {
+      const data = await api('/api/auth/reset-password', { method: 'POST', body: { token, newPassword: password.value } })
+      history.replaceState(null, '', location.pathname)
+      if (data?.user) setUser(data.user)
+      form.replaceChildren(
+        h('h1', null, 'Password reset.'),
+        notice('ok', h('strong', null, 'Done. '), data?.message || 'Your password has been reset.'),
+        h('p', { class: 'auth-sub' }, 'You can now sign in with your new password. Other sessions have been signed out.'),
+        h('a', { class: 'btn btn-primary btn-lg', href: '/app/buffy', 'data-link': '' }, 'Open your workspace', icon('arrowright', 17)),
+      )
+      focusHeading(form)
+      toast('Password reset. Welcome back.', 'success')
+    } catch (failure) {
+      button.disabled = false
+      button.replaceChildren('Try again')
+      error.show(failure.message || 'This link could not be used. Request a new one and try again.')
+    }
+  })
+
+  return shell(form)
+}
