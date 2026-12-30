@@ -4359,6 +4359,60 @@ await test('video project: restore version replaces project and keeps versions',
 })
 
 
+await test('video project: attach Pixabay media to a scene', async () => {
+  const user = await register('VP Attach User', 'vp-attach@example.test', { ip: 'ip-vp-attach' })
+  const create = await call('POST', '/api/video-projects', {
+    cookie: user.cookie, ip: 'ip-vp-attach',
+    body: {
+      title: 'Attach project',
+      aspectRatio: '16:9',
+      durationSeconds: 10,
+      scenes: [{ sceneId: 's1', startSeconds: 0, endSeconds: 5 }],
+    },
+  })
+  assert.equal(create.status, 201, create.text)
+  const projectId = create.data.project.projectId
+
+  const media = {
+    mediaId: 'pixabay_1',
+    source: 'pixabay',
+    url: 'https://example.com/clip.mp4',
+    name: 'Clip',
+    attribution: 'Pixabay',
+    license: 'Pixabay License',
+  }
+  const attached = await call('POST', `/api/video-projects/${encodeURIComponent(projectId)}/scenes/s1/media`, {
+    cookie: user.cookie, ip: 'ip-vp-attach', body: { media },
+  })
+  assert.equal(attached.status, 200, attached.text)
+  assert.equal(attached.data.project.scenes[0].mediaId, 'pixabay_1')
+  assert.equal(attached.data.project.media.length, 1)
+  assert.equal(attached.data.project.media[0].mediaId, 'pixabay_1')
+
+  const missingScene = await call('POST', `/api/video-projects/${encodeURIComponent(projectId)}/scenes/nope/media`, {
+    cookie: user.cookie, ip: 'ip-vp-attach', body: { media },
+  })
+  assert.equal(missingScene.status, 404, missingScene.text)
+})
+
+
+await test('video project: attach media is owner scoped', async () => {
+  const owner = await register('VP Attach Owner', 'vp-attach-owner@example.test', { ip: 'ip-vp-attach-owner' })
+  const other = await register('VP Attach Other', 'vp-attach-other@example.test', { ip: 'ip-vp-attach-other' })
+  const create = await call('POST', '/api/video-projects', {
+    cookie: owner.cookie, ip: 'ip-vp-attach-owner',
+    body: { title: 'Private', aspectRatio: '16:9', durationSeconds: 10, scenes: [{ sceneId: 's1', startSeconds: 0, endSeconds: 5 }] },
+  })
+  assert.equal(create.status, 201, create.text)
+  const projectId = create.data.project.projectId
+  const media = { mediaId: 'pixabay_2', source: 'pixabay', url: 'https://example.com/clip2.mp4', name: 'Clip2' }
+  const denied = await call('POST', `/api/video-projects/${encodeURIComponent(projectId)}/scenes/s1/media`, {
+    cookie: other.cookie, ip: 'ip-vp-attach-other', body: { media },
+  })
+  assert.equal(denied.status, 404, denied.text)
+})
+
+
 await test('video project storyboard: not configured without OPENAI_API_KEY', async () => {
   const user = await register('VP Storyboard User', 'vp-storyboard@example.test', { ip: 'ip-vp-storyboard' })
   const noKeyEnv = { ...env, OPENAI_API_KEY: undefined }

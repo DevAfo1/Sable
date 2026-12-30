@@ -188,6 +188,53 @@ export function videoProjectsPage() {
       }
     })
 
+    const sceneOptions = (project.scenes || []).map((scene) =>
+      h('option', { value: scene.sceneId }, scene.sceneId),
+    )
+    const attachSceneSelect = h('select', { class: 'input' }, ...sceneOptions)
+    const attachQuery = h('input', { class: 'input', placeholder: 'Search Pixabay…' })
+    const attachSearchButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Search')
+    const attachResults = h('div', { class: 'video-attach-results' })
+    if (!sceneOptions.length) attachSceneSelect.disabled = true
+
+    attachSearchButton.addEventListener('click', async () => {
+      const query = attachQuery.value.trim()
+      if (!query) return
+      attachResults.replaceChildren(h('p', { class: 'hint' }, 'Searching…'))
+      try {
+        const data = await api(`/api/media/pixabay?q=${encodeURIComponent(query)}&per_page=6`)
+        const items = data.items || []
+        if (!items.length) {
+          attachResults.replaceChildren(h('p', { class: 'hint' }, 'No results.'))
+          return
+        }
+        attachResults.replaceChildren(...items.map((item) => {
+          const attachButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Attach to scene')
+          attachButton.addEventListener('click', async () => {
+            const sceneId = attachSceneSelect.value
+            if (!sceneId) return
+            try {
+              await api(`/api/video-projects/${encodeURIComponent(project.projectId)}/scenes/${encodeURIComponent(sceneId)}/media`, {
+                method: 'POST',
+                body: { media: item },
+              })
+              toast('Media attached to scene.', 'success')
+              await load()
+            } catch (failure) {
+              toast(failure?.message || 'Could not attach media.', 'error')
+            }
+          })
+          return h('div', { class: 'card', style: { padding: '8px', marginBottom: '8px', display: 'flex', gap: '8px', alignItems: 'center' } },
+            item.thumbnailUrl ? h('img', { src: item.thumbnailUrl, alt: item.name, width: '64', height: '36', style: { objectFit: 'cover' } }) : null,
+            h('span', { style: { flex: '1' } }, item.name),
+            attachButton,
+          )
+        }))
+      } catch (failure) {
+        attachResults.replaceChildren(h('p', { class: 'form-error' }, failure?.message || 'Could not search Pixabay.'))
+      }
+    })
+
     return h('div', { class: 'card', style: { marginBottom: '12px', padding: '12px' } },
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' } },
         titleInput,
@@ -199,6 +246,9 @@ export function videoProjectsPage() {
       scenesBox,
       h('h3', null, 'Media'),
       mediaBox,
+      h('h3', null, 'Attach Pixabay media to a scene'),
+      h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px' } }, attachSceneSelect, attachQuery, attachSearchButton),
+      attachResults,
       h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
         saveButton,
         deleteButton,

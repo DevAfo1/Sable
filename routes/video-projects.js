@@ -38,6 +38,44 @@ function mapProject(row, scenes, media) {
   }
 }
 
+
+
+async function persistProject(ctx, user, projectId, value) {
+  const now = Date.now()
+  const statements = [
+    ctx.env.DB.prepare(
+      `UPDATE video_projects
+       SET title = ?, objective = ?, audience = ?, aspect_ratio = ?, width = ?, height = ?, frame_rate = ?, duration_seconds = ?, script = ?, status = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`,
+    ).bind(
+      value.title, value.objective, value.audience, value.aspectRatio, value.width, value.height,
+      value.frameRate, value.durationSeconds, value.script,
+      value.status, now, projectId, user.id,
+    ),
+    ctx.env.DB.prepare('DELETE FROM video_scenes WHERE project_id = ? AND user_id = ?').bind(projectId, user.id),
+    ctx.env.DB.prepare('DELETE FROM video_media WHERE project_id = ? AND user_id = ?').bind(projectId, user.id),
+  ]
+  for (const scene of value.scenes) {
+    statements.push(ctx.env.DB.prepare(
+      `INSERT INTO video_scenes (id, project_id, user_id, scene_id, start_seconds, end_seconds, media_id, caption, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(uuid(), projectId, user.id, scene.sceneId, scene.startSeconds, scene.endSeconds, scene.mediaId || null, scene.caption, now, now))
+  }
+  for (const item of value.media) {
+    statements.push(ctx.env.DB.prepare(
+      `INSERT INTO video_media (id, project_id, user_id, media_id, source, url, name, attribution, license, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(uuid(), projectId, user.id, item.mediaId, item.source, item.url, item.name, item.attribution, item.license, now))
+  }
+  await ctx.env.DB.batch(statements)
+
+  await audit(ctx.env, {
+    userId: user.id, action: 'video_project.update', detail: value.title, ip: clientIp(ctx.request),
+  })
+
+  return loadProject(ctx.env, projectId, user.id)
+}
+
 async function loadProject(env, id, userId) {
   const row = await env.DB.prepare(
     'SELECT * FROM video_projects WHERE id = ? AND user_id = ?',
@@ -370,39 +408,7 @@ Rules: scenes must fit within durationSeconds, not overlap, and end after start.
       'You have updated too many video projects recently. Try again later.',
     )
 
-    const now = Date.now()
-    const statements = [
-      ctx.env.DB.prepare(
-        `UPDATE video_projects
-         SET title = ?, objective = ?, audience = ?, aspect_ratio = ?, width = ?, height = ?, frame_rate = ?, duration_seconds = ?, script = ?, status = ?, updated_at = ?
-         WHERE id = ? AND user_id = ?`,
-      ).bind(
-        value.title, value.objective, value.audience, value.aspectRatio, value.width, value.height,
-        value.frameRate, value.durationSeconds, value.script,
-        value.status, now, ctx.params.id, user.id,
-      ),
-      ctx.env.DB.prepare('DELETE FROM video_scenes WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id),
-      ctx.env.DB.prepare('DELETE FROM video_media WHERE project_id = ? AND user_id = ?').bind(ctx.params.id, user.id),
-    ]
-    for (const scene of value.scenes) {
-      statements.push(ctx.env.DB.prepare(
-        `INSERT INTO video_scenes (id, project_id, user_id, scene_id, start_seconds, end_seconds, media_id, caption, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(uuid(), ctx.params.id, user.id, scene.sceneId, scene.startSeconds, scene.endSeconds, scene.mediaId || null, scene.caption, now, now))
-    }
-    for (const item of value.media) {
-      statements.push(ctx.env.DB.prepare(
-        `INSERT INTO video_media (id, project_id, user_id, media_id, source, url, name, attribution, license, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(uuid(), ctx.params.id, user.id, item.mediaId, item.source, item.url, item.name, item.attribution, item.license, now))
-    }
-    await ctx.env.DB.batch(statements)
-
-    await audit(ctx.env, {
-      userId: user.id, action: 'video_project.update', detail: value.title, ip: clientIp(ctx.request),
-    })
-
-    const project = await loadProject(ctx.env, ctx.params.id, user.id)
+    const project = await persistProject(ctx, user, ctx.params.id, value)
     return json({ project })
   })
 
@@ -478,6 +484,52 @@ Rules: scenes must fit within durationSeconds, not overlap, and end after start.
       userId: user.id, action: 'video_project.delete', detail: project.title, ip: clientIp(ctx.request),
     })
     return json({ ok: true })
+  })
+
+  router.post('/api/video-projects/:id/scenes/:sceneId/media', async (ctx) => {
+    const user = await requireUser(ctx)
+    const existing = await loadProject(ctx.env, ctx.params.id, user.id)
+    if (!existing) throw new ApiError(404, 'That video project does not exist.')
+
+    const body = await readJson(ctx.request, 64_000)
+    const media = body.media || body
+    if (!media || !media.mediaId) {
+      throw new ApiError(400, 'media.mediaId is required.', { code: 'invalid_media' })
+    }
+    const sceneExists = (existing.scenes || []).some((scene) => scene.sceneId === ctx.params.sceneId)
+    if (!sceneExists) throw new ApiError(404, 'That scene does not exist.')
+
+    const item = {
+      mediaId: String(media.mediaId).trim(),
+      source: String(media.source || 'pixabay').trim() || 'pixabay',
+      url: String(media.url || '').trim(),
+      name: String(media.name || '').trim(),
+      attribution: String(media.attribution || '').trim(),
+      license: String(media.license || '').trim(),
+    }
+
+    const mediaList = [...(existing.media || [])]
+    const mediaIndex = mediaList.findIndex((entry) => entry.mediaId === item.mediaId)
+    if (mediaIndex >= 0) mediaList[mediaIndex] = item
+    else mediaList.push(item)
+
+    const scenes = (existing.scenes || []).map((scene) =>
+      scene.sceneId === ctx.params.sceneId ? { ...scene, mediaId: item.mediaId } : scene,
+    )
+
+    const merged = { ...existing, scenes, media: mediaList }
+    const { value, errors } = validateVideoProject(merged)
+    if (errors.length) {
+      throw new ApiError(400, errors.join(' '), { code: 'invalid_project' })
+    }
+
+    await enforceRateLimit(
+      ctx.env, `video-project:attach:${user.id}`, 60, 600,
+      'You have updated too many video projects recently. Try again later.',
+    )
+
+    const project = await persistProject(ctx, user, ctx.params.id, value)
+    return json({ project })
   })
 
   router.get('/api/video-projects/:id/versions', async (ctx) => {
