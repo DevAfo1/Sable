@@ -613,8 +613,21 @@ function openPalette() {
         href: `/app/${item.surface}/${item.id}`,
       }))
     } catch { /* keep page matches only */ }
+
+    // Global search across projects, code files and sites.
+    let globalItems = []
+    if (query.length >= 2) {
+      try {
+        const g = await api(`/api/search?q=${encodeURIComponent(query)}`)
+        const r = g.results || {}
+        for (const p of (r.projects || []).slice(0, 5)) globalItems.push({ iconName: 'folder', title: p.title, sub: 'Project', href: `/app/projects/${p.id}` })
+        for (const f of (r.files || []).slice(0, 5)) globalItems.push({ iconName: 'code', title: f.title, sub: 'Code file', href: '/app/code' })
+        for (const st of (r.sites || []).slice(0, 5)) globalItems.push({ iconName: 'globe', title: st.title, sub: 'Site', href: `/app/sites/${st.id}` })
+      } catch { /* keep conversation matches only */ }
+    }
+
     if (mySeq !== seq || !paletteEl) return
-    render(pages.length ? 'Pages' : 'Conversations', [...pages, ...conversations])
+    render(pages.length || conversations.length || globalItems.length ? (pages.length ? 'Pages' : 'Results') : 'Conversations', [...pages, ...conversations, ...globalItems])
   }, 170)
 
   input.addEventListener('input', search)
