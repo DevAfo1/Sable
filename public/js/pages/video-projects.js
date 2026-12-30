@@ -45,17 +45,98 @@ export function videoProjectsPage() {
       h('option', { value: 'archived' }, 'Archived'),
     )
     statusSelect.value = project.status || 'draft'
+    const scriptInput = h('textarea', { class: 'input', rows: '3' }, project.script || '')
+    const durationInput = h('input', { class: 'input', type: 'number', min: '1', max: '3600', value: String(project.durationSeconds || 30) })
+    const scenesBox = h('div', { class: 'video-scenes' })
+    const mediaBox = h('div', { class: 'video-media' })
     const saveButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Save')
     const exportButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Export OpenReel')
     const deleteButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Delete')
     const versionsButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Versions')
     const versionsBox = h('div', { class: 'video-versions', hidden: true })
+    const addSceneButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Add scene')
+    const addMediaButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Add media')
+
+    const sceneRows = (project.scenes || []).map((scene) => ({
+      sceneId: h('input', { class: 'input', value: scene.sceneId || '' }),
+      startSeconds: h('input', { class: 'input', type: 'number', value: String(scene.startSeconds ?? 0) }),
+      endSeconds: h('input', { class: 'input', type: 'number', value: String(scene.endSeconds ?? 1) }),
+      mediaId: h('input', { class: 'input', value: scene.mediaId || '' }),
+      caption: h('input', { class: 'input', value: scene.caption || '' }),
+    }))
+    const mediaRows = (project.media || []).map((item) => ({
+      mediaId: h('input', { class: 'input', value: item.mediaId || '' }),
+      source: h('input', { class: 'input', value: item.source || 'pixabay' }),
+      url: h('input', { class: 'input', value: item.url || '' }),
+      name: h('input', { class: 'input', value: item.name || '' }),
+      attribution: h('input', { class: 'input', value: item.attribution || '' }),
+      license: h('input', { class: 'input', value: item.license || '' }),
+    }))
+
+    function renderScenes() {
+      scenesBox.replaceChildren(...sceneRows.map((row) =>
+        h('div', { style: { display: 'grid', gap: '4px', marginBottom: '8px' } },
+          row.sceneId, row.startSeconds, row.endSeconds, row.mediaId, row.caption,
+        ),
+      ), addSceneButton)
+    }
+    function renderMedia() {
+      mediaBox.replaceChildren(...mediaRows.map((row) =>
+        h('div', { style: { display: 'grid', gap: '4px', marginBottom: '8px' } },
+          row.mediaId, row.source, row.url, row.name, row.attribution, row.license,
+        ),
+      ), addMediaButton)
+    }
+    renderScenes()
+    renderMedia()
+
+    addSceneButton.addEventListener('click', () => {
+      sceneRows.push({
+        sceneId: h('input', { class: 'input', value: `s${sceneRows.length + 1}` }),
+        startSeconds: h('input', { class: 'input', type: 'number', value: '0' }),
+        endSeconds: h('input', { class: 'input', type: 'number', value: '5' }),
+        mediaId: h('input', { class: 'input', value: '' }),
+        caption: h('input', { class: 'input', value: '' }),
+      })
+      renderScenes()
+    })
+    addMediaButton.addEventListener('click', () => {
+      mediaRows.push({
+        mediaId: h('input', { class: 'input', value: `m${mediaRows.length + 1}` }),
+        source: h('input', { class: 'input', value: 'pixabay' }),
+        url: h('input', { class: 'input', value: '' }),
+        name: h('input', { class: 'input', value: '' }),
+        attribution: h('input', { class: 'input', value: '' }),
+        license: h('input', { class: 'input', value: '' }),
+      })
+      renderMedia()
+    })
 
     saveButton.addEventListener('click', async () => {
       try {
         await api(`/api/video-projects/${encodeURIComponent(project.projectId)}`, {
           method: 'PATCH',
-          body: { title: titleInput.value.trim() || project.title, status: statusSelect.value },
+          body: {
+            title: titleInput.value.trim() || project.title,
+            status: statusSelect.value,
+            script: scriptInput.value,
+            durationSeconds: Number(durationInput.value) || project.durationSeconds,
+            scenes: sceneRows.map((row) => ({
+              sceneId: row.sceneId.value.trim(),
+              startSeconds: Number(row.startSeconds.value) || 0,
+              endSeconds: Number(row.endSeconds.value) || 1,
+              mediaId: row.mediaId.value.trim(),
+              caption: row.caption.value.trim(),
+            })),
+            media: mediaRows.map((row) => ({
+              mediaId: row.mediaId.value.trim(),
+              source: row.source.value.trim() || 'pixabay',
+              url: row.url.value.trim(),
+              name: row.name.value.trim(),
+              attribution: row.attribution.value.trim(),
+              license: row.license.value.trim(),
+            })),
+          },
         })
         toast('Project saved.', 'success')
         await load()
@@ -129,7 +210,13 @@ export function videoProjectsPage() {
         titleInput,
         statusSelect,
       ),
-      h('div', { style: { display: 'flex', gap: '8px' } },
+      h('div', { class: 'field' }, h('label', null, 'Script'), scriptInput),
+      h('div', { class: 'field' }, h('label', null, 'Duration (seconds)'), durationInput),
+      h('h3', null, 'Scenes'),
+      scenesBox,
+      h('h3', null, 'Media'),
+      mediaBox,
+      h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
         saveButton,
         exportButton,
         deleteButton,
@@ -138,51 +225,6 @@ export function videoProjectsPage() {
       versionsBox,
     )
   }
-
-  async function runSearch() {
-    searchResults.replaceChildren(h('p', { class: 'hint' }, 'Searching…'))
-    try {
-      const data = await api(`/api/media/pixabay?q=${encodeURIComponent(mediaSearch.value.trim())}`)
-      const items = data.items || []
-      if (!items.length) {
-        searchResults.replaceChildren(h('p', { class: 'hint' }, 'No footage found.'))
-        return
-      }
-      searchResults.replaceChildren(...items.map((item) => {
-        const useButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Use')
-        useButton.addEventListener('click', () => {
-          if (!selectedMedia.some((m) => m.mediaId === item.mediaId)) {
-            selectedMedia.push(item)
-            renderSelected()
-          }
-        })
-        return h('div', { class: 'card', style: { padding: '8px', marginBottom: '8px' } },
-          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', justifyContent: 'space-between' } },
-            h('div', null,
-              h('strong', null, item.name),
-              h('div', { class: 'hint' }, `${item.attribution} · ${item.license}`),
-            ),
-            useButton,
-          ),
-        )
-      }))
-    } catch (failure) {
-      searchResults.replaceChildren(h('p', { class: 'form-error' }, failure?.message || 'Search failed.'))
-    }
-  }
-
-  function renderSelected() {
-    if (!selectedMedia.length) {
-      selectedList.replaceChildren(h('p', { class: 'hint' }, 'No media selected.'))
-      return
-    }
-    selectedList.replaceChildren(...selectedMedia.map((item) =>
-      h('div', { class: 'hint' }, `${item.name} · ${item.attribution} · ${item.license}`),
-    ))
-  }
-
-  searchButton.addEventListener('click', runSearch)
-  renderSelected()
 
   createButton.addEventListener('click', async () => {
     error.hidden = true
