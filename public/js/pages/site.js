@@ -5,6 +5,13 @@ const NAV = [
   { key: 'docs', label: 'Docs', href: '/docs' },
   { key: 'blog', label: 'Blog', href: '/blog' },
   { key: 'trust', label: 'Trust', href: '/trust' },
+  { key: 'video', label: 'Video', href: '/app/video' },
+  { key: 'video-projects', label: 'Video projects', href: '/app/video-projects' },
+  { key: 'video-studio', label: 'Video studio', href: '/app/video-studio' },
+  { key: 'images', label: 'Images', href: '/app/images' },
+  { key: 'sites', label: 'Sites', href: '/app/sites' },
+  { key: 'code', label: 'Code', href: '/app/code' },
+  { key: 'projects', label: 'Projects', href: '/app/projects' },
 ]
 
 export function siteHeader(active = '') {
