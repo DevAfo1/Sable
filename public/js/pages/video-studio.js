@@ -20,7 +20,7 @@ export function videoStudioPage() {
     if (!text) { error.textContent = 'Write an idea for the video.'; error.hidden = false; idea.focus(); return }
     createButton.disabled = true
     try {
-      const created = await api('/api/video-projects/generate', {
+      const created = await api('/api/video-projects/pipeline', {
         method: 'POST',
         body: {
           idea: text,
@@ -28,9 +28,7 @@ export function videoStudioPage() {
           durationSeconds: Number(durationSeconds.value) || 30,
         },
       })
-      const projectId = created.project.projectId
-      const exported = await api(`/api/video-projects/${encodeURIComponent(projectId)}/openreel`)
-      const blob = new Blob([JSON.stringify(exported.openreel, null, 2)], { type: 'application/json' })
+      const blob = new Blob([JSON.stringify(created.openreel, null, 2)], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const link = h('a', { href: url, download: `${text.slice(0, 40) || 'video-project'}.openreel.json` })
       document.body.appendChild(link)

@@ -4365,6 +4365,15 @@ await test('video project: restore version replaces project and keeps versions',
 })
 
 
+await test('video project pipeline: not configured without OPENAI_API_KEY', async () => {
+  const user = await register('VP Pipeline User', 'vp-pipeline@example.test', { ip: 'ip-vp-pipeline' })
+  const noKeyEnv = { ...env, OPENAI_API_KEY: undefined }
+  const res = await call('POST', '/api/video-projects/pipeline', { cookie: user.cookie, ip: 'ip-vp-pipeline', withEnv: noKeyEnv, body: { idea: 'a launch teaser' } })
+  assert.equal(res.status, 503, res.text)
+  assert.equal(res.data.code, 'not_configured')
+})
+
+
 await test('video project generate: not configured without OPENAI_API_KEY', async () => {
   const user = await register('VP Generate User', 'vp-generate@example.test', { ip: 'ip-vp-generate' })
   const noKeyEnv = { ...env, OPENAI_API_KEY: undefined }
