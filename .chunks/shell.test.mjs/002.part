@@ -1,0 +1,559 @@
+
+await test('panel "More" opens the expanded menu with Pin, Archive, Rename, Copy and Delete; Escape closes and returns focus', async () => {
+  const row = rowFor('c-code')
+  swipeRow(row, -150)
+  await flush(10)
+  panelButton(row, 'more').click()
+  await flush(40)
+  const menu = document.querySelector('.recent-menu')
+  assert.ok(menu, 'expanded menu is in the document')
+  assert.equal(menu.getAttribute('role'), 'menu')
+  assert.equal(menu.getAttribute('aria-label'), 'Actions for Launch budget and invite list')
+  assert.deepEqual(menuLabels(), ['Unpin', 'Archive', 'Rename', 'Copy full transcript', 'Delete conversation'])
+  assert.equal(rowFor('c-code').classList.contains('panel-open'), false, 'swipe panel closes when the menu opens')
+  assert.equal(row.querySelector('.recent-more').getAttribute('aria-expanded'), 'true')
+  assert.equal(document.activeElement, menuItem('Unpin'), 'first menu item receives focus')
+  assert.ok(menu.querySelector('.ctx-foot').textContent.includes('Esc'))
+
+  key(document.activeElement, 'Escape')
+  await flush(10)
+  assert.equal(document.querySelector('.recent-menu'), null)
+  assert.equal(row.querySelector('.recent-more').getAttribute('aria-expanded'), 'false')
+  assert.equal(document.activeElement, row.querySelector('.recent-more'), 'focus returns to the button that opened the menu')
+})
+
+await test('the hover "more" button toggles the menu; right-click and keyboard ContextMenu open it too', async () => {
+  const row = rowFor('c-chat')
+  const more = row.querySelector('.recent-more')
+  more.click()
+  await flush(30)
+  assert.ok(document.querySelector('.recent-menu'))
+  assert.deepEqual(menuLabels(), ['Pin to top', 'Archive', 'Rename', 'Copy full transcript', 'Delete conversation'])
+  more.click() // the button is outside the menu, so the outside-press/click closes it first
+  await flush(30)
+  const openAgain = document.querySelector('.recent-menu')
+  if (openAgain) { key(document.activeElement, 'Escape'); await flush(10) }
+
+  row.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 80 }))
+  await flush(30)
+  let menu = document.querySelector('.recent-menu')
+  assert.ok(menu, 'right-click menu opens')
+  assert.equal(menu.style.left, '60px')
+  assert.equal(menu.style.top, '80px')
+  document.body.dispatchEvent(pointer('pointerdown', { x: 1, y: 1 }))
+  await flush(10)
+  assert.equal(document.querySelector('.recent-menu'), null, 'pressing outside closes the menu')
+
+  row.querySelector('.recent-item').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, cancelable: true }))
+  await flush(30)
+  assert.ok(document.querySelector('.recent-menu'), 'ContextMenu key opens the menu')
+  key(document.activeElement, 'Escape')
+  await flush(10)
+  assert.equal(document.querySelector('.recent-menu'), null)
+
+  row.querySelector('.recent-item').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+  await flush(30)
+  assert.ok(document.querySelector('.recent-menu'), 'Shift+F10 also opens the menu')
+  key(document.activeElement, 'Escape')
+  await flush(10)
+})
+
+await test('Pin from the menu: PATCH pinned, announcement event, toast, pin indicator and new order', async () => {
+  calls.length = 0
+  updates.length = 0
+  const more = rowFor('c-chat').querySelector('.recent-more')
+  more.click()
+  await flush(30)
+  menuItem('Pin to top').click()
+  await flush(30)
+
+  const patch = calls.find((call) => call.method === 'PATCH' && call.path === '/api/conversations/c-chat')
+  assert.deepEqual(patch?.body, { pinned: true })
+  assert.equal(document.querySelector('.recent-menu'), null)
+  assert.ok(toasts().some((text) => text.includes('Conversation pinned to the top of Recents.')))
+  assert.equal(updates.at(-1)?.id, 'c-chat')
+  assert.equal(updates.at(-1)?.pinned, true)
+
+  assert.ok(rowFor('c-chat').querySelector('.recent-pin'), 'pin indicator painted after reload')
+  assert.equal(document.activeElement, rowFor('c-chat').querySelector('.recent-more'), 'keyboard focus stays on the same row after the list repaints')
+})
+
+await test('Archive from the swipe panel moves the row under Archived; the toggle expands and Unarchive brings it back', async () => {
+  if (document.querySelector('.recent-menu')) { key(document.activeElement, 'Escape'); await flush(10) }
+  let row = rowFor('c-chat')
+  swipeRow(row, -150)
+  await flush(10)
+  panelButton(row, 'more').click()
+  await flush(30)
+  menuItem('Archive').click()
+  await flush(30)
+
+  const patch = calls.find((call) => call.method === 'PATCH' && call.body?.archived === true)
+  assert.equal(patch?.path, '/api/conversations/c-chat')
+  assert.ok(toasts().some((text) => text.includes('Conversation archived.')))
+  assert.equal(rowFor('c-chat'), null, 'archived row leaves the active list')
+  assert.equal(document.querySelectorAll('.side-recents > .recent-row').length, 1)
+  assert.equal(document.querySelector('.side-archived-toggle .side-count').textContent, '2')
+  assert.equal(document.querySelector('.side-archived'), null)
+
+  document.querySelector('.side-archived-toggle').click()
+  await flush(10)
+  assert.equal(document.querySelector('.side-archived-toggle').getAttribute('aria-expanded'), 'true')
+  assert.deepEqual([...document.querySelectorAll('.side-archived .recent-row')].map((el) => el.dataset.conversationId).sort(), ['c-arch', 'c-chat'])
+  assert.equal(document.activeElement, document.querySelector('.side-archived-toggle'), 'focus stays on the toggle after repaint')
+
+  row = rowFor('c-chat')
+  swipeRow(row, -150)
+  await flush(10)
+  panelButton(row, 'more').click()
+  await flush(30)
+  menuItem('Unarchive').click()
+  await flush(30)
+  assert.ok(toasts().some((text) => text.includes('Conversation restored to Recents.')))
+  assert.ok(rowFor('c-chat'), 'unarchived row is back in the active list')
+  assert.equal(document.querySelector('.side-archived-toggle .side-count').textContent, '1')
+  assert.deepEqual([...document.querySelectorAll('.side-archived .recent-row')].map((el) => el.dataset.conversationId), ['c-arch'], 'Archived section stays open while browsing it')
+  if (document.querySelector('.recent-menu')) { key(document.activeElement, 'Escape'); await flush(10) }
+  document.querySelector('.side-archived-toggle').click() // collapse again
+  await flush(10)
+})
+
+await test('Rename from the swipe panel: modal prefilled, blank title refused, Save PATCHes and repaints', async () => {
+  calls.length = 0
+  updates.length = 0
+  const row = rowFor('c-chat')
+  swipeRow(row, -150)
+  await flush(10)
+  panelButton(row, 'rename').click()
+  await flush(50)
+
+  const dialog = modal()
+  assert.ok(dialog, 'rename modal opens')
+  assert.equal(dialog.querySelector('.modal-title').textContent, 'Rename conversation')
+  const input = dialog.querySelector('#side-rename-input')
+  assert.ok(input, 'input uses the shared #side-rename-input id')
+  assert.equal(input.value, 'Quiet notes')
+  assert.equal(input.getAttribute('maxlength'), '100')
+
+  input.value = '   '
+  modalButton('Save title').click()
+  await flush(30)
+  assert.equal(calls.filter((call) => call.method === 'PATCH').length, 0, 'blank titles never reach the server')
+  assert.ok(modal(), 'modal stays open for another try')
+
+  input.value = '  Launch notes v2  '
+  modalButton('Save title').click()
+  await flush(50)
+  const patch = calls.find((call) => call.method === 'PATCH' && call.path === '/api/conversations/c-chat')
+  assert.deepEqual(patch?.body, { title: 'Launch notes v2' })
+  assert.equal(modal(), null, 'modal closes after saving')
+  assert.ok(toasts().some((text) => text.includes('Conversation renamed.')))
+  assert.equal(rowFor('c-chat').querySelector('.recent-item .text').textContent, 'Launch notes v2')
+  assert.equal(updates.at(-1)?.title, 'Launch notes v2')
+
+  // Cancelling the modal sends nothing.
+  swipeRow(rowFor('c-chat'), -150)
+  await flush(10)
+  panelButton(rowFor('c-chat'), 'rename').click()
+  await flush(50)
+  modalButton('Cancel').click()
+  await flush(20)
+  assert.equal(modal(), null)
+  assert.equal(calls.filter((call) => call.method === 'PATCH').length, 1)
+})
+
+await test('Copy from the swipe panel fetches the full transcript and copies it to the clipboard', async () => {
+  calls.length = 0
+  clipboard.length = 0
+  const row = rowFor('c-code')
+  swipeRow(row, -150)
+  await flush(10)
+  panelButton(row, 'copy').click()
+  await flush(30)
+  assert.ok(calls.some((call) => call.method === 'GET' && call.path === '/api/conversations/c-code/transcript'))
+  assert.equal(clipboard.length, 1)
+  assert.ok(clipboard[0].startsWith('Transcript of Launch budget and invite list'))
+  assert.ok(toasts().some((text) => text.includes('Full transcript copied.')))
+  assert.equal(rowFor('c-code').classList.contains('panel-open'), false)
+})
+
+await test('Delete asks for confirmation; cancelling does nothing', async () => {
+  calls.length = 0
+  const row = rowFor('c-code')
+  swipeRow(row, -150)
+  await flush(10)
+  panelButton(row, 'delete').click()
+  await flush(50)
+  const dialog = modal()
+  assert.ok(dialog)
+  assert.equal(dialog.querySelector('.modal-title').textContent, 'Delete this conversation?')
+  assert.ok(dialog.querySelector('.modal-text').textContent.includes('undo'))
+  assert.ok(rowFor('c-code'), 'row is still there while the dialog is open')
+  modalButton('Cancel').click()
+  await flush(30)
+  assert.equal(modal(), null)
+  assert.equal(calls.filter((call) => call.method === 'DELETE').length, 0)
+  assert.ok(rowFor('c-code'))
+  assert.ok(state.conversations.some((item) => item.id === 'c-code'))
+})
+
+await test('deleting the active conversation removes it, navigates away, and Undo restores + navigates back', async () => {
+  calls.length = 0
+  window.history.replaceState(null, '', '/app/code/c-code')
+  const row = rowFor('c-code')
+  swipeRow(row, -150)
+  await flush(10)
+  panelButton(row, 'delete').click()
+  await flush(50)
+  modalButton('Delete conversation').click()
+  await flush(50)
+
+  assert.ok(calls.some((call) => call.method === 'DELETE' && call.path === '/api/conversations/c-code'))
+  assert.equal(rowFor('c-code'), null, 'row disappears immediately')
+  assert.equal(state.conversations.some((item) => item.id === 'c-code'), false)
+  assert.equal(window.location.pathname, '/app/code', 'user is taken off the deleted conversation')
+  const toast = [...document.querySelectorAll('#toasts .toast')].find((item) => item.textContent.includes('Conversation deleted.'))
+  assert.ok(toast, 'delete toast shown')
+  const undo = toast.querySelector('.toast-action')
+  assert.equal(undo?.textContent, 'Undo')
+
+  undo.click()
+  await flush(50)
+  assert.ok(calls.some((call) => call.method === 'POST' && call.path === '/api/conversations/c-code/restore'), 'Undo calls restore')
+  assert.ok(state.conversations.some((item) => item.id === 'c-code'), 'conversation is back on the server')
+  assert.equal(window.location.pathname, '/app/code/c-code', 'user returns to the restored conversation')
+  assert.ok(toasts().some((text) => text.includes('Conversation restored.')))
+})
+
+await test('deleting a non-active conversation keeps the page; Undo reloads the list and brings the row back', async () => {
+  // The active conversation is not in the list after the previous flow, so reload first.
+  await import('../public/js/shell.js').then((module) => module.refreshRecents(workspace, 'c-code'))
+  await flush(20)
+  assert.ok(rowFor('c-chat'))
+  calls.length = 0
+  window.history.replaceState(null, '', '/app/code/c-code')
+
+  const row = rowFor('c-chat')
+  swipeRow(row, -150)
+  await flush(10)
+  panelButton(row, 'delete').click()
+  await flush(50)
+  modalButton('Delete conversation').click()
+  await flush(50)
+  assert.equal(rowFor('c-chat'), null)
+  assert.equal(window.location.pathname, '/app/code/c-code', 'stays on the current page')
+  const toast = [...document.querySelectorAll('#toasts .toast')].pop()
+  assert.ok(toast.textContent.includes('Conversation deleted.'))
+  toast.querySelector('.toast-action').click()
+  await flush(50)
+  assert.equal(window.location.pathname, '/app/code/c-code')
+  assert.ok(rowFor('c-chat'), 'restored row is painted back into Recents')
+})
+
+await test('command palette searches conversations, skips archived ones and labels the Code surface', async () => {
+  key(document, 'k', { metaKey: true })
+  await flush(20)
+  const palette = document.querySelector('.palette-overlay')
+  assert.ok(palette, 'Cmd/Ctrl+K opens the palette')
+  const input = palette.querySelector('input')
+  assert.equal(document.activeElement, input, 'search input receives focus')
+  assert.deepEqual([...palette.querySelectorAll('.palette-item .title')].map((el) => el.textContent), ['Buffy', 'Chat', 'Code', 'Sites', 'Projects', 'Models', 'Integrations', 'Settings'])
+
+  calls.length = 0
+  input.value = 'a'
+  input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  await flush(260)
+  const titles = [...palette.querySelectorAll('.palette-item .title')].map((el) => el.textContent)
+  const subs = [...palette.querySelectorAll('.palette-item .sub')].map((el) => el.textContent)
+  assert.ok(titles.includes('Launch budget and invite list'), 'active conversations are listed')
+  assert.ok(titles.includes('Launch notes v2'))
+  assert.equal(titles.includes('Archived ideas'), false, 'archived conversations stay out of search results')
+  assert.ok(subs.some((sub) => sub.startsWith('Sable Code · ')), 'code conversations are labelled Sable Code')
+  const codeIndex = titles.indexOf('Launch budget and invite list')
+  assert.equal(subs[codeIndex].split(' · ')[0], 'Sable Code')
+
+  key(input, 'Escape')
+  await flush(10)
+  assert.equal(document.querySelector('.palette-overlay'), null)
+})
+
+await test('composer attachment helpers classify files, check real signatures and base64-encode bytes in chunks', async () => {
+  const { kindOfFile, validFileSignature, bytesToBase64 } = await import('../public/js/pages/chat.js')
+  assert.equal(kindOfFile('notes.txt'), 'text')
+  assert.equal(kindOfFile('diagram.PDF'), 'pdf')
+  assert.equal(kindOfFile('photo.jpeg'), 'image')
+  assert.equal(kindOfFile('logo.svg'), null, 'SVG is not accepted as an image')
+  assert.equal(kindOfFile('tool.exe'), null)
+  assert.equal(kindOfFile('report.docx'), 'office')
+  assert.equal(kindOfFile('budget.XLSX'), 'office')
+  assert.equal(kindOfFile('deck.pptx'), 'office')
+  assert.equal(kindOfFile('legacy.doc'), null, 'legacy binary Word files are not accepted')
+  assert.equal(kindOfFile('legacy.xls'), null, 'legacy binary Excel files are not accepted')
+  assert.equal(kindOfFile('legacy.ppt'), null, 'legacy binary PowerPoint files are not accepted')
+  assert.equal(kindOfFile('archive.zip'), null, 'a plain ZIP is not treated as an Office file')
+
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+  const pdf = Uint8Array.from(Buffer.from('%PDF-1.7\nhello', 'ascii'))
+  const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0])
+  const gif = Uint8Array.from(Buffer.from('GIF89a....', 'ascii'))
+  const webp = Uint8Array.from(Buffer.from('RIFF\x10\x00\x00\x00WEBPxxxx', 'latin1'))
+  assert.equal(validFileSignature('png', png), true)
+  assert.equal(validFileSignature('pdf', pdf), true)
+  assert.equal(validFileSignature('jpg', jpeg), true)
+  assert.equal(validFileSignature('jpeg', jpeg), true)
+  assert.equal(validFileSignature('gif', gif), true)
+  assert.equal(validFileSignature('webp', webp), true)
+  assert.equal(validFileSignature('jpg', png), false, 'a PNG renamed to .jpg is caught before upload')
+  assert.equal(validFileSignature('pdf', png), false)
+  assert.equal(validFileSignature('png', Uint8Array.from(Buffer.from('not an image', 'ascii'))), false)
+
+  // Office files are ZIP archives: the PK signature is accepted, anything else is refused.
+  const zip = Uint8Array.from(Buffer.from('PK\x03\x04rest-of-archive', 'latin1'))
+  for (const ext of ['docx', 'xlsx', 'pptx']) {
+    assert.equal(validFileSignature(ext, zip), true, `${ext} accepts a ZIP signature`)
+    assert.equal(validFileSignature(ext, pdf), false, `${ext} refuses non-ZIP bytes`)
+    assert.equal(validFileSignature(ext, Uint8Array.from(Buffer.from('PK\x05\x06empty', 'latin1'))), true, 'an empty archive still has a ZIP end record')
+    assert.equal(validFileSignature(ext, Uint8Array.from(Buffer.from('PKxx', 'latin1'))), false, 'PK alone is not enough')
+  }
+
+  // Large enough to span several chunks; output matches Node's own base64 encoding.
+  const big = new Uint8Array(200_003)
+  for (let i = 0; i < big.length; i++) big[i] = i % 251
+  assert.equal(bytesToBase64(big.buffer), Buffer.from(big).toString('base64'))
+  assert.equal(bytesToBase64(png.buffer), Buffer.from(png).toString('base64'))
+})
+
+await test('composer sample files exist, carry real signatures and pass the same file classification as device files', async () => {
+  const fs = await import('node:fs')
+  const { SAMPLE_FILES, kindOfFile, validFileSignature, extensionOf } = await import('../public/js/pages/chat.js')
+  assert.equal(SAMPLE_FILES.length, 4)
+  assert.deepEqual(SAMPLE_FILES.map((sample) => sample.key), ['image', 'pdf', 'docx', 'notes'])
+  const expectedKind = { image: 'image', pdf: 'pdf', docx: 'office', notes: 'text' }
+  for (const sample of SAMPLE_FILES) {
+    assert.ok(sample.path.startsWith('/samples/'), 'sample is served same-origin from /samples/')
+    const bytes = new Uint8Array(fs.readFileSync(new URL(`../public${sample.path}`, import.meta.url)))
+    assert.ok(bytes.length > 0, `${sample.path} is not empty`)
+    assert.equal(kindOfFile(sample.name), expectedKind[sample.key], `${sample.name} classifies correctly`)
+    if (sample.key !== 'notes') {
+      assert.equal(validFileSignature(extensionOf(sample.name), bytes), true, `${sample.name} has a genuine ${sample.type} signature`)
+      assert.equal(validFileSignature('pdf', sample.key === 'image' ? bytes : new Uint8Array([1, 2, 3])), false)
+    }
+  }
+
+  // The bundled DOCX sample is a real archive the server extractor can read.
+  const { extractOfficeText } = await import('../lib/office.js')
+  const docx = SAMPLE_FILES.find((sample) => sample.key === 'docx')
+  const docxBytes = new Uint8Array(fs.readFileSync(new URL(`../public${docx.path}`, import.meta.url)))
+  const { text, truncated } = await extractOfficeText('docx', docxBytes)
+  assert.equal(truncated, false)
+  assert.match(text, /Sable sample memo/)
+  assert.match(text, /Quiet Harbor launch/)
+  assert.match(text, /Approval cap: \$6,500/)
+  assert.match(text, /Tobi Afolayan/)
+})
+
+/* ---------------------------- Code workbench tests ------------------------ */
+
+const { createWorkbench, enhanceCodeBlocks, transformIndent, newlineIndent, INDENT } = await import('../public/js/workbench.js')
+const { diffLines, collapseDiff, splitLines } = await import('../public/js/diff.js')
+const { runJavaScript, MAX_CODE_CHARS } = await import('../public/js/sandbox.js')
+const { formatValue, describeError, RUN_TIMEOUT_MS, MAX_OUTPUT_LINES, MAX_OUTPUT_CHARS } = await import('../public/js/sandbox-format.js')
+const { renderMarkdown } = await import('../public/js/ui.js')
+const { createRepoBrowser, formatSize, formatRepoDate, MAX_IMPORT_BYTES } = await import('../public/js/repo-browser.js')
+const { ApiError } = await import('../public/js/api.js')
+
+// jsdom has no structuredClone problem here, but workbench code calls
+// scrollIntoView on the diff panel; it is stubbed above.
+
+function mountWorkbench(options = {}) {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const saves = []
+  const wb = createWorkbench({
+    onSave: async (content) => { saves.push(content) },
+    saveDelayMs: 5,
+    ...options,
+  })
+  host.appendChild(wb.el)
+  return {
+    wb, host, saves,
+    code: wb.elements.code,
+    $: (selector) => wb.el.querySelector(selector),
+    $$: (selector) => [...wb.el.querySelectorAll(selector)],
+    type(value) {
+      wb.elements.code.value = value
+      wb.elements.code.dispatchEvent(new window.Event('input', { bubbles: true }))
+    },
+    close: () => host.remove(),
+  }
+}
+
+/** A runner whose events the test sends by hand. */
+function manualRunner() {
+  const runs = []
+  const run = (source, { onEvent }) => {
+    const record = { source, onEvent, stopped: false }
+    runs.push(record)
+    return { stop: () => { record.stopped = true } }
+  }
+  return { runs, run }
+}
+
+/** A Worker stand-in: records what was posted and lets the test play its replies. */
+function fakeWorker() {
+  return {
+    posted: [],
+    terminated: false,
+    postMessage(message) { this.posted.push(message) },
+    terminate() { this.terminated = true },
+  }
+}
+
+await test('diff: line diff aligns changes, counts them, collapses long unchanged runs and reports limits', async () => {
+  assert.deepEqual(splitLines('a\nb\n'), ['a', 'b'], 'one trailing newline is ignored')
+  assert.deepEqual(splitLines('a\r\nb'), ['a', 'b'], 'CRLF is normalised')
+  assert.deepEqual(splitLines(''), [])
+  assert.deepEqual(splitLines('a\n\n'), ['a', ''], 'a deliberate blank last line is kept')
+
+  const diff = diffLines('a\nb\nc', 'a\nB\nc\nd')
+  assert.equal(diff.added, 2)
+  assert.equal(diff.removed, 1)
+  assert.equal(diff.unchanged, 2)
+  assert.deepEqual(diff.lines.filter((line) => line.type !== 'same'), [
+    { type: 'del', text: 'b' },
+    { type: 'add', text: 'B' },
+    { type: 'add', text: 'd' },
+  ])
+  const same = diffLines('a\nb', 'a\nb')
+  assert.equal(same.added + same.removed, 0)
+  assert.equal(same.lines.length, 2)
+  assert.equal(diffLines('', 'x\ny').added, 2, 'everything after an empty draft is an addition')
+  assert.equal(diffLines('x', '').removed, 1, 'clearing the editor is a removal')
+  assert.equal(diffLines('a\nb', 'a\nb', { maxLines: 1 }).truncated, true, 'versions over the line cap are flagged')
+
+  // Long unchanged runs collapse to a gap with `context` lines on each side.
+  const lines = Array.from({ length: 30 }, (_, i) => ({ type: i === 15 ? 'add' : 'same', text: `line ${i}` }))
+  const collapsed = collapseDiff({ lines }, { context: 3 })
+  const gaps = collapsed.filter((line) => line.type === 'gap')
+  assert.equal(gaps.length, 2, 'one gap before and one after the change')
+  assert.equal(gaps[0].count, 12)
+  assert.equal(gaps[1].count, 11)
+  // Leading and trailing unchanged lines before the first / after the last change are hidden too.
+  assert.equal(collapsed[0].type, 'gap', 'the unchanged start of the file is hidden')
+  assert.equal(collapsed.at(-1).type, 'gap', 'the unchanged end of the file is hidden')
+  assert.equal(collapsed.filter((line) => line.type === 'same').length, 6, 'three context lines on each side of the change')
+  assert.deepEqual(collapsed.slice(1, 6).map((line) => line.type), ['same', 'same', 'same', 'add', 'same'])
+  assert.deepEqual(collapsed.slice(1, 4).map((line) => line.text), ['line 12', 'line 13', 'line 14'])
+  assert.equal(collapseDiff(same, { context: 3 }).some((line) => line.type === 'gap'), false, 'no gap when nothing changed')
+  assert.equal(collapseDiff({ lines: [] }).length, 0)
+})
+
+await test('sandbox formatting: values print like console output, circular and throwing values do not break it', async () => {
+  assert.equal(formatValue('plain'), 'plain', 'top-level strings print bare')
+  assert.equal(formatValue('plain', 1), "'plain'", 'nested strings are quoted')
+  assert.equal(formatValue({ a: 1, b: [1, 'x', null, undefined] }), "{ a: 1, b: [ 1, 'x', null, undefined ] }")
+  assert.equal(formatValue(10n), '10n')
+  assert.equal(formatValue(-0), '-0')
+  assert.equal(formatValue(new Date(0)), '1970-01-01T00:00:00.000Z')
+  assert.equal(formatValue(new Set([1, 2])), 'Set(2) { 1, 2 }')
+  assert.equal(formatValue(new Map([['k', 1]])), "Map(1) { 'k' => 1 }")
+  assert.equal(formatValue(function named() {}), '[Function: named]')
+  const circular = { name: 'loop' }
+  circular.self = circular
+  assert.equal(formatValue(circular), '{ name: \'loop\', self: [Circular] }')
+  assert.match(formatValue({ get boom() { throw new Error('nope') } }), /\[Thrown: Error: nope\]/, 'a throwing getter does not break formatting')
+  assert.match(formatValue({ a: { b: { c: { d: { e: { f: 1 } } } } } }), /\[Object\]/, 'deep nesting is cut off')
+  assert.match(formatValue({ big: Array.from({ length: 150 }, (_, i) => i) }), /… 50 more/, 'long arrays are cut off')
+  assert.equal(formatValue('x'.repeat(5000)).length < 4200, true, 'very long strings are clipped')
+  assert.equal(describeError(new TypeError('bad')), 'TypeError: bad')
+  assert.equal(describeError('oops'), "Uncaught 'oops'")
+  assert.equal(describeError(new RangeError('')), 'RangeError', 'an empty message leaves just the error name')
+  assert.equal(describeError({ code: 7 }), 'Uncaught { code: 7 }')
+})
+
+await test('editor helpers: Tab indents and outdents, Enter keeps indentation and adds a level after an opening bracket', async () => {
+  assert.equal(INDENT, '  ')
+  // Tab with no selection inserts one level at the caret.
+  assert.deepEqual(transformIndent('a', 1, 1, false), { value: `a${INDENT}`, start: 3, end: 3 })
+  // Shift+Tab with no selection removes one level from the current line.
+  assert.deepEqual(transformIndent(`${INDENT}const a = 1`, 5, 5, true), { value: 'const a = 1', start: 3, end: 3 })
+  assert.deepEqual(transformIndent('const a = 1', 3, 3, true), { value: 'const a = 1', start: 3, end: 3 }, 'outdent on an unindented line is a no-op')
+  // Tab with a multi-line selection indents every touched line, not the line after a selection that ends at its start.
+  const multi = 'one\ntwo\nthree'
+  const indented = transformIndent(multi, 0, 'one\ntwo'.length, false)
+  assert.equal(indented.value, `${INDENT}one\n${INDENT}two\nthree`)
+  assert.equal(indented.start, 0)
+  assert.equal(indented.end, 'one\ntwo'.length + INDENT.length * 2)
+  const selectedWithNewline = transformIndent(multi, 0, 'one\n'.length, false)
+  assert.equal(selectedWithNewline.value, `${INDENT}one\ntwo\nthree`, 'a selection stopping at the next line start does not indent that line')
+  const outdented = transformIndent(`${INDENT}one\n${INDENT}two\nthree`, 0, `${INDENT}one\n${INDENT}two`.length, true)
+  assert.equal(outdented.value, 'one\ntwo\nthree')
+  // Enter.
+  assert.equal(newlineIndent('  const a = 1', '  const a = 1'.length), '\n  ')
+  assert.equal(newlineIndent('  if (ok) {', '  if (ok) {'.length), `\n    `, 'one extra level after {')
+  assert.equal(newlineIndent('function run() {  ', 'function run() {  '.length), `\n  `, 'trailing spaces after { are ignored for the bracket test, indentation is kept')
+  assert.equal(newlineIndent('const list = [', 14), `\n${INDENT}`, 'one extra level after [')
+  assert.equal(newlineIndent('call(', 5), `\n${INDENT}`, 'one extra level after (')
+  assert.equal(newlineIndent('', 0), '\n')
+})
+
+await test('sandbox runner: output streams, completion, errors, stop, timeout, limits, unavailable and crashed workers', async () => {
+  // Complete run: output is forwarded, then done, and the worker is terminated.
+  {
+    const events = []
+    let worker
+    const handle = runJavaScript('console.log(1)', { onEvent: (event) => events.push(event), createWorker: () => (worker = fakeWorker()) })
+    assert.deepEqual(worker.posted, [{ type: 'run', code: 'console.log(1)' }], 'the code is posted to the worker')
+    worker.onmessage({ data: { type: 'output', level: 'log', text: '1' } })
+    worker.onmessage({ data: { type: 'output', level: 'weird', text: '2' } })
+    worker.onmessage({ data: { type: 'done', ms: 3, failed: false } })
+    assert.equal(await handle.done, 'complete')
+    assert.equal(worker.terminated, true, 'the worker is terminated when the run finishes')
+    assert.deepEqual(events, [
+      { type: 'output', level: 'log', text: '1' },
+      { type: 'output', level: 'log', text: '2' },
+      { type: 'done', reason: 'complete', ms: 3 },
+    ], 'unknown console levels fall back to log')
+    // Messages after completion are ignored.
+    worker.onmessage({ data: { type: 'output', level: 'log', text: 'late' } })
+    assert.equal(events.length, 3)
+  }
+  // Error run: the error line comes through and the reason is 'error'.
+  {
+    const events = []
+    let worker
+    const handle = runJavaScript('throw new Error("boom")', { onEvent: (event) => events.push(event), createWorker: () => (worker = fakeWorker()) })
+    worker.onmessage({ data: { type: 'error', text: 'Error: boom' } })
+    worker.onmessage({ data: { type: 'done', ms: 2, failed: true } })
+    assert.equal(await handle.done, 'error')
+    assert.ok(events.some((event) => event.type === 'error' && event.text === 'Error: boom'))
+    assert.equal(events.at(-1).reason, 'error')
+  }
+  // Stop: the worker is terminated at once and done reports 'stopped'.
+  {
+    const events = []
+    let worker
+    const handle = runJavaScript('while (true) {}', { onEvent: (event) => events.push(event), createWorker: () => (worker = fakeWorker()) })
+    handle.stop()
+    assert.equal(worker.terminated, true)
+    assert.equal(await handle.done, 'stopped')
+    assert.equal(events.at(-1).reason, 'stopped')
+  }
+  // Timeout: a short test timeout, since the real one is 5 seconds.
+  {
+    const events = []
+    let worker
+    const handle = runJavaScript('while (true) {}', { timeoutMs: 60, onEvent: (event) => events.push(event), createWorker: () => (worker = fakeWorker()) })
+    assert.equal(await handle.done, 'timeout')
+    assert.equal(worker.terminated, true, 'a runaway worker is terminated')
+    assert.equal(events.at(-1).reason, 'timeout')
+    assert.equal(events.at(-1).ms, 60)
+    assert.equal(RUN_TIMEOUT_MS, 5000)
+  }
+  // Line limit: the 400th line is still shown, the 401st stops the run.
+  {
+    const events = []
+    let worker
+    const handle = runJavaScript('for (;;) console.log("x")', { onEvent: (event) => events.push(event), createWorker: () => (worker = fakeWorker()) })
+    let settled = false
+    handle.done.then(() => { settled = true })
