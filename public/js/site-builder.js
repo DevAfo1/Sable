@@ -291,13 +291,28 @@ export function createSiteBuilder({
 
   /* -------------------------------- Saving ------------------------------- */
 
+  // A small timing margin keeps the debounce from firing during a flush that
+  // takes longer than expected under load (e.g. a 5 ms wait that takes 28 ms).
+  // The guard below also reschedules if a timer fires early.
+  const AUTOSAVE_JITTER_MS = 15
   function scheduleAutoSave() {
     if (!autoSaveMs || destroyed) return
     clearTimeout(saveTimer)
+    const delay = autoSaveMs + AUTOSAVE_JITTER_MS
+    const scheduledAt = Date.now()
     saveTimer = setTimeout(() => {
+      const elapsed = Date.now() - scheduledAt
+      if (elapsed < delay) {
+        // Timer fired early: wait the remainder instead of saving.
+        saveTimer = setTimeout(() => {
+          saveTimer = null
+          if (!destroyed && !sameContent(draft, saved)) save()
+        }, delay - elapsed)
+        return
+      }
       saveTimer = null
       if (!destroyed && !sameContent(draft, saved)) save()
-    }, autoSaveMs)
+    }, delay)
   }
 
   function syncDirty() {
