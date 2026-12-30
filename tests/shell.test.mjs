@@ -3865,6 +3865,79 @@ await test('Export reply… from a reply’s context menu exports that reply; us
   }
 })
 
+
+const { createWorkspace } = await import('../public/js/workspace.js')
+
+await test('workspace panel: renders, opens a file, previews, and reports unconfigured runs honestly', async () => {
+  const originalFetch = globalThis.fetch
+  const originalPrompt = window.prompt
+  try {
+    globalThis.fetch = async (url, options = {}) => {
+      const parsed = new URL(String(url), 'https://sable.test')
+      const path = parsed.pathname
+      const method = (options.method || 'GET').toUpperCase()
+      const body = options.body ? JSON.parse(options.body) : undefined
+      if (method === 'GET' && path === '/api/code/projects') {
+        return new Response(JSON.stringify({ projects: [{ id: 'p-1', name: 'Demo', createdAt: 1, updatedAt: 1 }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (method === 'GET' && path === '/api/code/projects/p-1') {
+        return new Response(JSON.stringify({ project: { id: 'p-1', name: 'Demo', createdAt: 1, updatedAt: 1 }, files: [{ id: 'f-1', projectId: 'p-1', path: 'index.html', content: '<h1>hi</h1>', updatedAt: 1 }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (method === 'GET' && path === '/api/code/projects/p-1/files/f-1') {
+        return new Response(JSON.stringify({ file: { id: 'f-1', projectId: 'p-1', path: 'index.html', content: '<h1>hi</h1>', updatedAt: 1 } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (method === 'GET' && path === '/api/code/projects/p-1/preview') {
+        return new Response(JSON.stringify({ html: '<h1>preview</h1>' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (method === 'POST' && path === '/api/code/run') {
+        return new Response(JSON.stringify({ error: 'Server-side code execution is not set up on this deployment.', code: 'not_configured', missing: ['SANDBOX_URL', 'SANDBOX_TOKEN'] }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (method === 'PUT' && path === '/api/code/projects/p-1/files/f-1') {
+        return new Response(JSON.stringify({ file: { id: 'f-1', projectId: 'p-1', path: 'index.html', content: body?.content ?? '', updatedAt: 2 } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+    }
+    window.prompt = () => 'New project'
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const ws = createWorkspace()
+    host.appendChild(ws.el)
+    await flush(30)
+    assert.ok(host.textContent.includes('Demo'), 'project appears in selector')
+    const select = host.querySelector('.workspace-project-select')
+    assert.ok(select, 'project select rendered')
+    // open the file
+    const fileBtn = host.querySelector('.workspace-file-btn')
+    assert.ok(fileBtn, 'file button rendered')
+    fileBtn.click()
+    await flush(20)
+    const editor = host.querySelector('.workspace-editor')
+    assert.ok(editor, 'editor rendered')
+    assert.equal(editor.value, '<h1>hi</h1>', 'file content loaded')
+    // preview
+    const previewBtn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Preview')
+    assert.ok(previewBtn, 'preview button rendered')
+    previewBtn.click()
+    await flush(20)
+    const frame = host.querySelector('.workspace-preview')
+    assert.ok(frame, 'preview iframe rendered')
+    assert.match(frame.getAttribute('srcdoc') || '', /preview/, 'preview srcdoc set')
+    // run (unconfigured)
+    const runBtn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Run')
+    assert.ok(runBtn, 'run button rendered')
+    runBtn.click()
+    await flush(20)
+    const output = host.querySelector('.workspace-output')
+    assert.ok(output, 'output rendered')
+    assert.match(output.textContent, /not set up/, 'honest unconfigured message shown')
+    host.remove()
+  } finally {
+    globalThis.fetch = originalFetch
+    window.prompt = originalPrompt
+  }
+})
+
+
 /* --------------------------------- Summary -------------------------------- */
 
 const failed = results.filter((result) => !result.ok)
