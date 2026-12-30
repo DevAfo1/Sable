@@ -1,0 +1,168 @@
+// Docs, blog, trust and legal pages. All copy describes what this build actually does.
+import { h, frag, icon, renderMarkdown } from '../ui.js'
+import { siteHeader, siteFooter } from './site.js'
+
+/* ------------------------------ Tiny builders ----------------------------- */
+
+const P = (...children) => h('p', null, ...children)
+const C = (text) => h('code', null, text)
+const H2 = (id, text) => h('h2', { id }, text)
+const H3 = (text) => h('h3', null, text)
+const listItems = (items) => items.map((item) => h('li', null, ...(Array.isArray(item) ? item : [item])))
+const UL = (...items) => h('ul', null, ...listItems(items))
+const OL = (...items) => h('ol', null, ...listItems(items))
+const CALLOUT = (iconName, ...children) => h('div', { class: 'callout' }, icon(iconName, 18), h('div', null, ...children))
+const EXTERNAL = (href, label) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label)
+
+function pageWrap(active, ...main) {
+  return frag(siteHeader(active), h('main', null, ...main), siteFooter())
+}
+
+/* ---------------------------------- Docs ---------------------------------- */
+
+const DOC_NAV = [
+  ['overview', 'Overview'],
+  ['quick-start', 'Quick start'],
+  ['providers', 'Connect a provider'],
+  ['chat', 'Chat and attachments'],
+  ['code', 'Sable Code workbench'],
+  ['sites', 'Website and app builder'],
+  ['projects', 'Projects'],
+  ['integrations', 'Integrations'],
+  ['skills', 'Skills in chat'],
+  ['privacy', 'Instructions and privacy'],
+  ['security', 'Security model'],
+  ['data', 'Data and storage'],
+  ['operate', 'Operating Sable'],
+  ['limitations', 'Limitations and roadmap'],
+]
+
+function providerTable() {
+  const rows = [
+    ['OPENAI_API_KEY', 'OpenAI', 'GPT-4o mini', 'platform.openai.com/api-keys', 'https://platform.openai.com/api-keys', 'Paid, usage-based'],
+    ['GROQ_API_KEY', 'Groq', 'Llama 3.3 70B', 'console.groq.com/keys', 'https://console.groq.com/keys', 'Free tier with rate limits'],
+    ['OPENROUTER_API_KEY', 'OpenRouter', 'Llama 3.3 70B (free)', 'openrouter.ai/keys', 'https://openrouter.ai/keys', 'Free tier, limits vary'],
+    ['OLLAMA_BASE_URL', 'Ollama', 'Llama 3.2', 'ollama.com/download', 'https://ollama.com/download', 'Your own hardware'],
+  ]
+  return h('div', { class: 'table-wrap' },
+    h('table', null,
+      h('thead', null, h('tr', null,
+        h('th', { scope: 'col' }, 'Name on the server'), h('th', { scope: 'col' }, 'Provider'),
+        h('th', { scope: 'col' }, 'Model in Sable'), h('th', { scope: 'col' }, 'Where to get it'), h('th', { scope: 'col' }, 'Cost'),
+      )),
+      h('tbody', null, ...rows.map(([name, provider, model, linkText, href, cost]) => h('tr', null,
+        h('td', null, C(name)), h('td', null, provider), h('td', null, model),
+        h('td', null, EXTERNAL(href, linkText)), h('td', null, cost),
+      ))),
+    ),
+  )
+}
+
+export function docsPage() {
+  const toc = h('aside', { class: 'doc-nav', 'aria-label': 'On this page' },
+    h('h2', null, 'On this page'),
+    ...DOC_NAV.map(([id, label]) => h('a', { href: `#${id}` }, label)),
+  )
+
+  const content = h('div', { class: 'doc-content prose' },
+    H2('overview', 'Overview'),
+    P('Sable is a small, complete AI workspace that runs on Cloudflare Workers with a D1 (SQLite) database. It ships three conversation surfaces — ', h('strong', null, 'Buffy'), ' for personal assistance, ', h('strong', null, 'Chat'), ' for focused productivity work and ', h('strong', null, 'Code'), ' for programming questions — plus projects, a website and app builder, a model registry, read-only integrations and account settings.'),
+    P('There are no hidden prompts and no simulated answers. When a model provider is connected, replies stream straight from that provider to your browser. When none is connected, the composer tells you so and explains how to fix it.'),
+    CALLOUT('info', h('strong', null, 'Preview versus published site. '), 'The development preview has no provider API key and no outbound network, so provider calls can only succeed once the site is published (or run on your own machine) with a provider API key set. In the preview you can attach files and see their chips, but Send stays disabled and no model reads an image or PDF there. Live image and PDF reading has not been verified in the preview — it stays untested until OPENAI_API_KEY is configured and the site is published.'),
+
+    H2('quick-start', 'Quick start'),
+    OL(
+      ['Create an account', ' at ', h('a', { href: '/signup', 'data-link': '' }, '/signup'), '. You need an email, a display name, a password of at least 10 characters, and confirmation that you are 13 or older.'],
+      ['Confirm your email', '. We send a one-time link that expires after 24 hours. Opening the page changes nothing by itself; press the button on it to confirm the address, which also signs you in. Sign-up cannot be completed until the operator has configured email delivery (see “Operating Sable”).'],
+      ['Connect at least one provider', ' by adding a secret to your deployment (see the next section).'],
+      ['Open ', h('a', { href: '/app/models', 'data-link': '' }, 'Models'), ' and check that the provider shows a green “Ready” badge.'],
+      ['Go to ', h('a', { href: '/app/buffy', 'data-link': '' }, 'Buffy'), ' or ', h('a', { href: '/app/chat', 'data-link': '' }, 'Chat'), ' (or ', h('a', { href: '/app/code', 'data-link': '' }, 'Code'), '), pick a model and start writing.'],
+    ),
+
+    H2('providers', 'Connect a provider'),
+    P('Sable speaks the OpenAI Chat Completions protocol, which OpenAI, Groq, OpenRouter and Ollama all expose. Each provider is enabled simply by the presence of its server-side setting:'),
+    providerTable(),
+    P('Add provider keys through your host’s secret settings (in Freecode: ', h('strong', null, 'Project Secrets'), '). On your own Cloudflare deployment you can use ', C('wrangler secret put OPENAI_API_KEY'), '. For Ollama, set ', C('OLLAMA_BASE_URL'), ' to a public HTTPS address that reaches your Ollama server — Sable appends ', C('/v1'), ' itself.'),
+    CALLOUT('shield', h('strong', null, 'Keys never reach the browser. '), 'The Worker reads them from the environment, uses them only in the upstream request, and sends the browser nothing but a “Ready” or “Needs key” badge. Never paste a key into chat, a project file or the browser console.'),
+    H3('Failover and errors'),
+    P('If the model you selected is ready, it is tried first. If the provider returns an error before any text is produced, Sable automatically retries with the other configured providers and tells you in the reply header which model answered. If every provider fails, nothing is saved as an assistant reply and you get a plain-language error.'),
+    P('Requests time out after 90 seconds. Provider rate limits (HTTP 429) are surfaced as a suggestion to retry or switch models. Sable does not assume any provider offers unlimited free usage; check each provider’s current quotas.'),
+
+    H2('chat', 'Chat and attachments'),
+    UL(
+      [h('strong', null, 'Streaming. '), 'Replies arrive token by token over Server-Sent Events. The Stop button cancels the request; any text already written is kept and marked as interrupted.'],
+      [h('strong', null, 'Context. '), 'Sable sends the last 24 messages, dropping the oldest turns once the prompt approaches 60,000 characters. The current user message and its attachments are always included.'],
+      [h('strong', null, 'Attachments. '), 'Up to three files per message. Text files can be up to 40,000 characters each and 90,000 in total (.txt, .md, .csv, .json, .log, .yml, .js, .ts, .py, .go, .rs, .java, .c, .cpp, .css, .html, .xml, .sql, .sh and similar). Images (.png, .jpg, .jpeg, .webp, .gif) and PDFs (.pdf) can be up to 4 MB each and 8 MB combined. Word, Excel and PowerPoint files (.docx, .xlsx, .pptx) can be up to 8 MB each and 16 MB combined. The paperclip opens an attach menu: ', h('strong', null, 'Choose files…'), ' opens your device’s file picker, and four bundled sample files (a PNG chart, a one-page PDF brief, a DOCX memo and a text file) let you try the picker without one. A sample is a real file loaded from this site and handed to the same file input, change handler and client-side checks as a file from your device; it does not call a model or invent a reply. In the preview you can pick and attach files, but nothing is sent: the development preview has no provider API key and no outbound network.'],
+      [h('strong', null, 'Word, Excel and PowerPoint. '), 'These are not sent to the model as files. The server opens the document, extracts its visible text and sends only that text as a labelled block in your message. Because every model receives plain text, any connected model can read an Office file — no image or PDF capability is needed. Text is taken from the main document, headers, footers, footnotes, endnotes and comments in Word; from cell values, formula results and sheet names in Excel; and from slides and speaker notes in PowerPoint. Formatting, images, charts, shapes, macros, embedded objects and tracked deletions are not extracted, and legacy .doc, .xls and .ppt files are not accepted. Password-protected or encrypted files are refused, and a scanned, image-only document has no text to extract — no OCR is performed. Extracted text counts toward the same 40,000-character per-file and 90,000-character total limits as text files; longer documents are cut at 40,000 characters with a visible “truncated” note in the file label and a marker in the text. The server checks that the archive is a genuine Office file of the type its extension claims and that its contents are not damaged or oversized before extracting anything.'],
+      [h('strong', null, 'Images and PDFs. '), 'These are sent as native inputs to the model — the image or PDF itself, not an OCR transcription or a locally invented description — so the quality of the answer depends on that model. Only models whose Inputs list includes Image or PDF can receive them; in this release that is GPT-4o mini, which needs OPENAI_API_KEY. The Groq, OpenRouter and Ollama models listed here are text-only. A text-only selection is refused with an explanation, and automatic failover only tries other capable models, so an attachment is never silently dropped. The server checks each file’s real signature, not just its extension. Live reading of an image or PDF by a provider is not verified in the preview: the development preview has no provider API key and no outbound network, so the request format is checked against a stubbed provider in the test suite, and real answers can only be confirmed after OPENAI_API_KEY is set and the site is published.'],
+      [h('strong', null, 'What is kept. '), 'Image and PDF bytes are held in memory for the request and sent to the provider; the database stores only the file name, type and size. Office files are also held in memory only: their extracted text goes to the provider with that one message, and the database stores only the file name, type, size and extracted character count — not the file and not its text. Files travel only with the message they are attached to — later follow-ups and referenced messages do not resend them.'],
+      [h('strong', null, 'Usage. '), 'Each completed reply records character counts and an estimated token count (characters ÷ 4) on the Settings page. These are estimates, not provider-reported billing figures.'],
+      [h('strong', null, 'Rate limits. '), 'Each account can send 40 messages per 10 minutes and 400 per day.'],
+    ),
+
+    H2('code', 'Sable Code workbench'),
+    P('On ', h('a', { href: '/app/code', 'data-link': '' }, 'Sable Code'), ', a collapsible Workbench sits between the conversation and the message box. It is a JavaScript scratchpad with one draft per account, a line diff, and a runner that executes the draft in your own browser.'),
+    UL(
+      [h('strong', null, 'Draft. '), 'The editor autosaves to your account a moment after you stop typing, and immediately when it loses focus. Each account has one draft, stored as plain text in D1 (', C('code_drafts'), '), up to 100,000 characters and 300 saves per 10 minutes. The status beside the buttons says “Draft saved”, “Unsaved changes…”, “Saving…” or why a save failed; a failed save leaves your text in the editor. A non-empty draft reopens the panel on your next visit.'],
+      [h('strong', null, 'Sandbox. '), 'Run executes the draft in a dedicated Web Worker served from this site, inside your browser tab. The worker has no DOM, no cookies and no web storage, and the network and messaging globals are disabled (', C('fetch'), ', ', C('XMLHttpRequest'), ', ', C('WebSocket'), ', ', C('EventSource'), ', ', C('WebTransport'), ', ', C('importScripts'), ', ', C('Worker'), ', ', C('SharedWorker'), ', ', C('BroadcastChannel'), ', ', C('caches'), ', ', C('indexedDB'), ', ', C('navigator.sendBeacon'), ', ', C('postMessage'), ', ', C('close'), '). The draft is imported as a short-lived blob module, so the Content Security Policy allows ', C("script-src 'self' blob:"), ' — never ', C("'unsafe-eval'"), ' and never ', C("'unsafe-inline'"), ' — and workers only from this site. Runs stop when the code finishes, after 5 seconds, after 400 printed lines or after 40,000 printed characters, whichever comes first; the worker is terminated in every case, and Stop does the same immediately. ', h('strong', null, 'Nothing is executed on Sable’s servers.'), ' This is a real sandbox for everyday code and infinite loops, not a claim of protection against browser engine bugs.'],
+      [h('strong', null, 'Output. '), 'console.log, info, warn, error, debug, table, dir and clear are captured and shown under the editor with the elapsed time; uncaught errors and unhandled promise rejections are reported. One printed line is capped at 4,000 characters, long strings, large arrays and deep objects are shortened, and circular references are marked instead of breaking the printer.'],
+      [h('strong', null, 'Diffs. '), '“Changes since last run” compares the editor with the code from the most recent run, highlights added and removed lines and collapses long unchanged stretches. It updates while you edit and is informational only. Every fenced code block in a complete Sable Code reply also gets “Diff with scratchpad”, which compares the suggested code with your draft; pressing Insert into scratchpad (when the draft is empty) or Replace scratchpad copies the suggestion into the editor and saves it. Nothing changes your draft unless you press that button.'],
+      [h('strong', null, 'Importing from GitHub. '), '“Import from GitHub” opens a browser for your public GitHub repositories using the connection you made on ', h('a', { href: '/app/integrations', 'data-link': '' }, 'Integrations'), '. Nothing is fetched until you open the browser, and then only the folder you open or the file you pick (at most 120 GitHub reads per 10 minutes per account). Only regular text files from public repositories are read: private repositories, symbolic links, submodules and binary files are refused, files over 200 KB are too large, and text longer than 100,000 characters is cut there and marked as truncated. A picked file is shown as a diff against your draft and only replaces or inserts into the editor when you press Apply; nothing is ever written to GitHub, and a connection problem links straight to Integrations. If the operator has not set up the GitHub integration, the browser shows the honest “GitHub is not set up on this deployment yet” state, names the missing settings and loads nothing from GitHub; if you have not connected GitHub, it links to Integrations and loads nothing.'],
+      [h('strong', null, 'What it is not. '), 'The workbench runs JavaScript only: no other languages, no packages, no terminal and no file system, and it never edits, commits or pushes to GitHub. The draft stays in Sable’s database and your browser; it is sent to a model only if you type, paste or attach it in a message. A draft over 100,000 characters is neither saved nor run.'],
+    ),
+
+    H2('sites', 'Website and app builder'),
+    P('Open ', h('a', { href: '/app/sites', 'data-link': '' }, 'Sites'), ' to build small web pages and apps in your browser. A site is three files — ', C('index.html'), ' (the body), ', C('styles.css'), ' and ', C('app.js'), ' — edited beside a live preview and published at a public link on this site.'),
+    UL(
+      [h('strong', null, 'Templates, not generation. '), 'New site starts from one of four original starter templates: a blank page, a landing page, a to-do list or a tip calculator. They are hand-written static files you can edit or replace freely. No model writes, reviews or changes your site, and nothing is sent to a provider.'],
+      [h('strong', null, 'Editing. '), 'The three file tabs switch by click or with the arrow keys (Home and End jump to the first and last). Each file is capped at 60,000 characters and all three together at 120,000, and the character count sits above the editor. Edits autosave about a second after you stop typing, and Save, Preview and Publish each save pending edits first. A failed save says so in plain words and leaves your text in the editor. Each account can keep up to 100 sites.'],
+      [h('strong', null, 'Draft and published page are separate. '), 'Saving writes only your draft (the ', C('sites'), ' table, visible to you alone). Preview shows the saved draft in the sandboxed preview pane and only you can open it (', C('/preview/sites/:id'), '). Publish copies the draft into a separate published snapshot and gives it a random public address, ', C('/sites/<slug>'), '. Editing a published site never changes the live page until you press Publish changes — the builder and the Sites list both say when there are unpublished changes. Unpublish asks first, then clears the snapshot and the address immediately, so the old link stops working; publishing again creates a new address.'],
+      [h('strong', null, 'Sandbox. '), 'A published page and its preview are assembled into one HTML document and served with their own Content Security Policy: ', C('sandbox allow-scripts allow-forms allow-modals'), ' (never ', C('allow-same-origin'), '), ', C("default-src 'none'"), ', ', C("connect-src 'none'"), ', ', C("form-action 'none'"), ', ', C("base-uri 'none'"), ', images and media only from ', C('data:'), ' or ', C('blob:'), ', fonts only from ', C('data:'), ', and ', C("frame-ancestors 'none'"), ' (previews: ', C("'self'"), ', so only Sable can frame them). Because the sandbox omits same-origin, the page runs in a unique opaque origin: its scripts cannot read Sable’s cookies or call Sable’s API, cannot use cookies, local storage or IndexedDB, and cannot make network requests. Published pages are also sent with ', C('X-Frame-Options: DENY'), ', ', C('Cache-Control: no-store'), ', ', C('Referrer-Policy: no-referrer'), ' and nosniff. The page title is HTML-escaped, and a ', C('</style'), ' or ', C('</script'), ' sequence inside your CSS or JavaScript is neutralised so it cannot break out of its element. The preview pane on the Sites page uses the same sandbox inside an iframe, and Sable’s own pages allow frames only from this site.'],
+      [h('strong', null, 'What it is not. '), 'Sites publishes only on this Sable deployment — there is no export, no GitHub push and no deployment to another host yet. Because of the sandbox, a page cannot fetch data from an API, load external scripts, styles, images or fonts, or store anything in the browser; images and fonts have to be inline or data URLs. There is no server-side code: a site is static HTML, CSS and JavaScript that runs in each visitor’s browser.'],
+    ),
+
+    H2('projects', 'Projects'),
+    P('Projects are lightweight containers for conversations. Create one from ', h('a', { href: '/app/projects', 'data-link': '' }, 'Projects'), ' with a name and optional description. From a project page you can start a Buffy, Chat or Code conversation in its context, and Sable adds the project name and description to the system prompt.'),
+    UL(
+      'Rename or re-describe a project at any time.',
+      'Archive hides a project from the active list without deleting anything; restore it whenever you like.',
+      'Duplicate copies the project, its 20 most recent conversations and up to 150 messages.',
+      'Delete removes the project only. Linked conversations stay in your workspace, unlinked.',
+    ),
+
+    H2('integrations', 'Integrations'),
+    P('Sable can connect to Gmail, Google Calendar, Google Drive, GitHub, Slack and Notion using each provider’s own OAuth sign-in screen. Open ', h('a', { href: '/app/integrations', 'data-link': '' }, 'Integrations'), ' from the workspace sidebar. Each card states in plain words what Sable can read and what it cannot do; the same explanation appears on the provider’s approval screen. A connection attempt only completes in the same signed-in browser session that started it, and each attempt works once.'),
+    P('Integrations are read-only. Sable contacts a provider only when you press Connect, an action button, or Disconnect on the Integrations page, when you open the Code workbench’s Import from GitHub browser and choose a repository, folder or file, or when the assistant calls a skill you switched on for the current conversation (see “Skills in chat”). Nothing syncs in the background, no email is sent, no message is posted and nothing is edited or deleted at the provider. Buffy, Chat and Code never receive integration tokens: the server calls the provider on the assistant’s behalf, and only for skills enabled in that conversation whose provider is set up and connected.'),
+    UL(
+      [h('strong', null, 'Gmail: '), 'the sender, subject, date and short preview of up to 8 inbox messages (or 8 messages matching a search you type), with links that open Gmail in a new tab.'],
+      [h('strong', null, 'Google Calendar: '), 'the title, time, location and link of up to 10 upcoming events on your primary calendar.'],
+      [h('strong', null, 'Google Drive: '), 'the name, type, modification date and link of up to 10 recently modified files. File contents are not requested.'],
+      [h('strong', null, 'GitHub: '), 'your public repositories’ names, descriptions, languages, star counts and last-updated times. The same connection also powers the Code workbench’s Import from GitHub browser: public repository folders and the text of a file you pick (files over 200 KB are refused, text is cut at 100,000 characters). Private repositories are excluded, folders, symbolic links, submodules and binary files are never imported, and nothing is ever written to GitHub.'],
+      [h('strong', null, 'Slack: '), 'public channel names, topics or purposes, and member counts for up to 20 channels. Messages and files are never requested.'],
+      [h('strong', null, 'Notion: '), 'titles, types, edit dates and links of up to 10 pages and databases you selected on Notion’s approval screen. Page contents are not requested.'],
+    ),
+    P('Tokens are encrypted with AES-256-GCM before they are stored, using a key derived from the server secret ', C('TOKEN_ENCRYPTION_KEY'), '. They never reach the browser, the audit log or any API response. Disconnecting asks the provider to revoke the token where the provider supports it, always deletes Sable’s stored copy, and cancels any pending connection attempt; deleting your account removes connections and pending attempts as well.'),
+    CALLOUT('info', h('strong', null, 'Operator setup. '), 'Each card shows whether its server settings exist. Connecting needs an OAuth app registered with the provider and its client ID and secret stored as server secrets (see “Operating Sable”). Until then the card says “Not set up” and Connect is not offered — nothing is simulated. Opening Import from GitHub without those settings shows “GitHub is not set up on this deployment yet” and loads nothing from GitHub.'),
+
+    H2('skills', 'Skills in chat'),
+    P('Skills let the assistant use the read-only integrations above while it answers. The layers button beside the paperclip in the composer opens the picker for the current conversation. Each skill is an existing integration action — Gmail newest inbox messages, Google Calendar upcoming events, Google Drive recently modified files, GitHub public repositories, Slack public channels and Notion page search — and each is available only when its provider is set up on the server and connected on ', h('a', { href: '/app/integrations', 'data-link': '' }, 'Integrations'), '. Rows that cannot be used are disabled and say why: “Needs … on the server” or “Connect … on the Integrations page to use it”.'),
+    UL(
+      [h('strong', null, 'Switched on per conversation. '), 'A skill is on for one conversation at a time, and switching it on or off saves immediately. A new chat keeps the skills you switched on before its first message and sends them with that message when the conversation is created. At most 12 skills can be on in one conversation.'],
+      [h('strong', null, 'Runs by itself, logged every time. '), 'An enabled skill needs no per-call confirmation: when it helps, the assistant calls the skill and may pass only an optional search phrase (at most 120 characters). Every call is listed on the reply — live while it runs and again whenever the conversation is reopened — with the skill name, provider, the input it passed and how it ended: running, the number of items returned, refused, or failed with the reason. Calls for skills that are disabled, unknown, malformed or over a limit are refused and logged too, never hidden.'],
+      [h('strong', null, 'What the assistant receives. '), 'The result goes back to the model labelled as untrusted data — a short title and up to 12 items as JSON, at most 6,000 characters — and is never treated as instructions. The model is offered tools only for the enabled skills whose provider is configured and connected at that moment; with none, the request carries no tools at all.'],
+      [h('strong', null, 'Read-only. '), 'Skills can only read. None of them sends or replies to email, posts a message, or uploads, edits or deletes anything at a provider, and nothing syncs in the background.'],
+      [h('strong', null, 'Limits. '), 'At most 6 skill calls and 3 model rounds per message; further calls are refused and logged. Each account can run 30 skill calls per 10 minutes per provider and 60 per 10 minutes in total.'],
+      [h('strong', null, 'Kept with the reply. '), 'The call log is stored with the reply it belongs to. Deleting a reply removes its calls; purging a conversation or deleting your account removes its skills and calls as well.'],
+    ),
+    P('Live model tool-calling and real skill execution are unverified without a provider API key, OAuth credentials or outbound network. The development preview has no provider API key, no OAuth credentials and no outbound network, so every skill row there is disabled with its honest note and no tool call can be made from the browser. The call path, refusals, limits and cleanup are covered by API tests against a stubbed provider, and the picker and call log by DOM tests.'),
+
+    H2('privacy', 'Personal instructions and privacy'),
+    P('In Settings you can save personal instructions — preferences such as tone, format or background context — and choose whether Buffy, Chat and Code may use them. When the toggle is off, the instructions are not sent to any provider.'),
+    P('Your conversations are stored only in this deployment’s D1 database. Sable does not train models on your data and includes no analytics, advertising or session replay. When you send a message, its text and the context described above are transmitted to the provider you selected; that provider’s terms and privacy policy apply to its handling of the request.'),
+    P('Deleting a conversation hides it and its messages immediately; it can be restored for 10 minutes, after which the conversation, its messages and its skill call log are permanently removed. Deleting your account takes two steps: enter your password in Settings and we email a one-time link that expires after 30 minutes; opening it and pressing the delete button then permanently removes your profile, preferences, projects, conversations, messages (including bookmarks, tags and references), conversation skills, skill call logs, usage records, sessions, pending email links, connected integrations and pending connection attempts, and audit entries. Nothing is deleted until the emailed link is confirmed, and changing your password cancels any pending deletion link.'),
+
+    H2('security', 'Security model'),
+    UL(
+      [h('strong', null, 'Passwords: '), 'PBKDF2-SHA-256, 200,000 iterations (two chained 100,000-iteration rounds), 16-byte random salt per user, compared in constant time.'],
+      [h('strong', null, 'Sessions: '), 'A random 256-bit token in an HttpOnly, SameSite=Lax cookie (Secure over HTTPS) for 30 days. The database stores only its SHA-256 hash, so a database leak does not expose live sessions.'],
+      [h('strong', null, 'Lockout: '), 'Five failed sign-ins lock the account for 15 minutes. Sign-in, registration, email confirmation links and deletion requests are rate-limited by IP and address; password changes, profile and preference edits, and project changes (including a tighter limit on duplication) are rate-limited per account. Integration connects, disconnects and actions carry their own per-account limits, the OAuth callback is limited per IP, and skill calls are limited per account (30 per provider and 60 in total per 10 minutes).'],
