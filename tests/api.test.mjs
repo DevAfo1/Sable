@@ -4125,6 +4125,33 @@ await test('code workspace: bad SANDBOX_URL is reported as not_configured, not a
 })
 
 
+
+await test('search: finds conversations, projects, files and sites by keyword', async () => {
+  const alice = await register('Alice Search', 'alice-search@example.test', { ip: 'ip-alice-search' })
+  // conversation + message
+  const conv = await call('POST', '/api/conversations', { cookie: alice.cookie, ip: 'ip-alice-search', body: { title: 'Lantern plans' } })
+  const convId = conv.data.conversation.id
+  await call('POST', `/api/conversations/${convId}/messages`, { cookie: alice.cookie, ip: 'ip-alice-search', body: { content: 'We will build a lantern marketplace' } })
+  // project
+  await call('POST', '/api/projects', { cookie: alice.cookie, ip: 'ip-alice-search', body: { name: 'Lantern project', description: 'marketplace notes' } })
+  // site
+  const site = await call('POST', '/api/sites', { cookie: alice.cookie, ip: 'ip-alice-search', body: { template: 'blank', name: 'Lantern site' } })
+  // code workspace + file
+  const proj = await call('POST', '/api/code/projects', { cookie: alice.cookie, ip: 'ip-alice-search', body: { name: 'Lantern code' } })
+  await call('POST', `/api/code/projects/${proj.data.project.id}/files`, { cookie: alice.cookie, ip: 'ip-alice-search', body: { path: 'index.html', content: 'lantern marketplace html' } })
+  const res = await call('GET', '/api/search?q=lantern', { cookie: alice.cookie })
+  assert.equal(res.status, 200, res.text)
+  const r = res.data.results
+  assert.ok(r.conversations.length >= 1)
+  assert.ok(r.projects.length >= 1)
+  assert.ok(r.sites.length >= 1)
+  assert.ok(r.files.length >= 1)
+  // too short
+  const short = await call('GET', '/api/search?q=a', { cookie: alice.cookie })
+  assert.equal(short.status, 400)
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch
