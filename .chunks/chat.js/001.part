@@ -1,0 +1,665 @@
+// Buffy, Chat & Code: persistent conversations with streaming replies, swipe gestures,
+// message references and conversation actions.
+import { api, streamChat, ApiError } from '../api.js'
+import { ensureModels, ensurePreferences, store } from '../store.js'
+import { h, icon, renderMarkdown, copyText, toast, relativeTime, initials, openModal, confirmDialog } from '../ui.js'
+import { workspaceShell, refreshRecents } from '../shell.js'
+import { navigate } from '../router.js'
+import { attachSwipe, haptic, prefersReducedMotion } from '../gestures.js'
+import { createWorkbench, enhanceCodeBlocks } from '../workbench.js'
+
+const ATTACHMENT_EXTENSIONS = new Set([
+  'txt', 'md', 'markdown', 'csv', 'json', 'log', 'yml', 'yaml', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'rb', 'go',
+  'rs', 'java', 'c', 'h', 'cpp', 'css', 'html', 'xml', 'sql', 'sh', 'toml', 'ini',
+])
+const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
+// Office files are uploaded as-is; the server extracts their text before any model sees them.
+const OFFICE_TYPES = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+const ACCEPT = [...ATTACHMENT_EXTENSIONS].map((ext) => `.${ext}`).join(',')
+  + ',text/plain,text/markdown,text/csv,application/json,.pdf,application/pdf,.png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif'
+  + ',.docx,.xlsx,.pptx,' + Object.values(OFFICE_TYPES).join(',')
+const MAX_ATTACHMENTS = 3
+const MAX_ATTACHMENT_CHARS = 40_000
+const MAX_ATTACHMENT_TOTAL = 90_000
+const MAX_MEDIA_BYTES = 4 * 1024 * 1024
+const MAX_MEDIA_TOTAL_BYTES = 8 * 1024 * 1024
+const MAX_OFFICE_BYTES = 8 * 1024 * 1024
+const MAX_OFFICE_TOTAL_BYTES = 16 * 1024 * 1024
+const MAX_REFERENCES = 5
+
+// Real files bundled with the app so the attachment picker can be tried (and
+// browser-tested) without choosing something from the device. Choosing one
+// fetches the file, wraps it in a File and hands it to the same hidden input
+// and change handler the device picker uses. No provider call is involved.
+export const SAMPLE_FILES = [
+  { key: 'image', label: 'Sample chart', note: 'PNG · 640×400 bar chart', icon: 'image', path: '/samples/sample-chart.png', name: 'sample-chart.png', type: 'image/png' },
+  { key: 'pdf', label: 'Sample brief', note: 'PDF · one-page launch brief', icon: 'file', path: '/samples/sample-brief.pdf', name: 'sample-brief.pdf', type: 'application/pdf' },
+  { key: 'docx', label: 'Sample memo', note: 'DOCX · one-page Word memo', icon: 'file', path: '/samples/sample-memo.docx', name: 'sample-memo.docx', type: OFFICE_TYPES.docx },
+  { key: 'notes', label: 'Sample notes', note: 'Text · launch notes', icon: 'book', path: '/samples/sample-notes.txt', name: 'sample-notes.txt', type: 'text/plain' },
+]
+
+export function extensionOf(name) {
+  return name.includes('.') ? name.split('.').pop().toLowerCase() : ''
+}
+
+/** text, image, pdf, office or null for a file name the composer does not accept. */
+export function kindOfFile(name) {
+  const ext = extensionOf(name)
+  if (ATTACHMENT_EXTENSIONS.has(ext)) return 'text'
+  if (Object.hasOwn(IMAGE_TYPES, ext)) return 'image'
+  if (Object.hasOwn(OFFICE_TYPES, ext)) return 'office'
+  return ext === 'pdf' ? 'pdf' : null
+}
+
+function formatBytes(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(bytes % (1024 * 1024) === 0 ? 0 : 1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+/** Convert raw bytes to standard base64 without overflowing the call stack. */
+export function bytesToBase64(buffer) {
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+/** Early client-side check of the real file signature; the server repeats it. */
+export function validFileSignature(ext, bytes) {
+  const ascii = (start, length) => String.fromCharCode(...bytes.subarray(start, start + length))
+  const starts = (sig) => sig.every((value, index) => bytes[index] === value)
+  if (ext === 'png') return starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  if (ext === 'jpg' || ext === 'jpeg') return starts([0xff, 0xd8, 0xff])
+  if (ext === 'gif') return ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a'
+  if (ext === 'webp') return bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP'
+  if (ext === 'pdf') return bytes.length >= 5 && ascii(0, 5) === '%PDF-'
+  // Office Open XML files are ZIP archives; the server then checks the document type and extracts text.
+  if (Object.hasOwn(OFFICE_TYPES, ext)) return starts([0x50, 0x4b, 0x03, 0x04]) || starts([0x50, 0x4b, 0x05, 0x06])
+  return false
+}
+
+function attachmentIcon(file) {
+  return file.kind === 'image' ? 'image' : 'file'
+}
+
+function attachmentKindLabel(file) {
+  if (file.kind === 'pdf') return 'PDF'
+  if (file.kind === 'image') return 'Image'
+  if (file.kind === 'office') {
+    const ext = String(file.ext || extensionOf(file.name || '')).toUpperCase()
+    return OFFICE_TYPES[ext.toLowerCase()] ? ext : 'Office'
+  }
+  return null
+}
+const SWIPE_THRESHOLD = 56
+
+const SURFACES = {
+  buffy: {
+    assistant: 'Buffy',
+    tagline: 'Personal assistant',
+    iconName: 'sparkles',
+    emptyTitle: 'What’s on your mind?',
+    emptyText: 'Buffy helps you plan, draft, summarize and think out loud. Replies stream from the model you choose, and every thread stays private to your workspace.',
+    placeholder: 'Ask Buffy anything…',
+    suggestions: [
+      ['Plan my week', 'Help me plan my week around three priorities: …'],
+      ['Turn notes into a summary', 'Summarize these notes into five bullet points and one next step: …'],
+      ['Draft a difficult email', 'Help me draft a polite email to a client about a delayed deadline…'],
+      ['Make a decision clearer', 'I’m deciding between two options. Ask me questions to help me choose.'],
+    ],
+  },
+  chat: {
+    assistant: 'Sable',
+    tagline: 'Productivity chat',
+    iconName: 'chat',
+    emptyTitle: 'A clean desk for focused work.',
+    emptyText: 'Draft, analyze and synthesize in a thread you can organize into projects. Attach text files, images, a PDF, or Word, Excel or PowerPoint files — images and PDFs need a model that supports them; Office files are read as extracted text — and switch models whenever you like.',
+    placeholder: 'Write a message…',
+    suggestions: [
+      ['Outline a proposal', 'Outline a one-page proposal for…'],
+      ['Compare two approaches', 'Compare two approaches to… and recommend one.'],
+      ['Polish my writing', 'Rewrite the following paragraph to be clearer and more concise: …'],
+      ['Extract action items', 'Extract action items and owners from these meeting notes: …'],
+    ],
+  },
+  code: {
+    assistant: 'Sable Code',
+    tagline: 'Coding partner',
+    iconName: 'terminal',
+    emptyTitle: 'What are we building?',
+    emptyText: 'Sable Code helps you write, review, explain and debug code. Open the Workbench below to draft JavaScript and run it in a sandbox in your browser — code is never executed on Sable’s servers, and the draft is only sent to a model if you put it in a message. You can also paste a snippet or attach files here, reference earlier messages, and pick the model you want.',
+    placeholder: 'Describe what you’re building, or paste some code…',
+    suggestions: [
+      ['Review a function', 'Review this function for bugs and edge cases, then show the corrected version: …'],
+      ['Explain an error', 'I’m getting this error. Explain the likely cause and the smallest fix: …'],
+      ['Refactor safely', 'Refactor this code for readability without changing its behaviour: …'],
+      ['Write tests', 'Write unit tests for this function, including edge cases: …'],
+    ],
+  },
+}
+
+function modelById(models, id) {
+  return models.find((model) => model.id === id) || null
+}
+
+function contextLabel(size) {
+  if (!size) return '—'
+  if (size >= 1_000_000) return `${Math.round(size / 1_000_000)}M tokens`
+  if (size >= 1000) return `${Math.round(size / 1000)}k tokens`
+  return `${size} tokens`
+}
+
+function excerptOf(text, max = 150) {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (!flat) return '(no text)'
+  return flat.length > max ? flat.slice(0, max).trimEnd() + '…' : flat
+}
+
+function missingConversation(surface) {
+  return h('div', { class: 'error-state' },
+    h('span', { class: 'empty-mark' }, icon('alert', 24)),
+    h('h1', null, 'Conversation not found'),
+    h('p', null, 'It may have been deleted, or the link is incomplete. Your other conversations are safe.'),
+    h('div', { class: 'hero-actions', style: { justifyContent: 'center' } },
+      h('a', { class: 'btn btn-primary', href: `/app/${surface}`, 'data-link': '' }, 'Start a new conversation'),
+      h('a', { class: 'btn btn-secondary', href: '/app/projects', 'data-link': '' }, 'Go to projects'),
+    ),
+  )
+}
+
+export async function chatPage({ surface, id }) {
+  const meta = SURFACES[surface]
+  if (!meta) return null
+  const user = store.user
+
+  const [modelsData, prefs, skillsData] = await Promise.all([
+    ensureModels(), ensurePreferences(), api('/api/skills').catch(() => ({ skills: [] })),
+  ])
+  // Read-only integration actions the assistant may call; each entry says
+  // whether its provider is set up and connected for this account.
+  const skillsCatalog = Array.isArray(skillsData?.skills) ? skillsData.skills : []
+  const models = modelsData.models
+  const configured = modelsData.configured
+  const available = () => models.filter((model) => model.available)
+
+  let conversation = null
+  let messages = []
+  let conversationSkills = []
+  if (id) {
+    let data
+    try {
+      data = await api(`/api/conversations/${encodeURIComponent(id)}`)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return missingConversation(surface)
+      throw error
+    }
+    conversation = data.conversation
+    messages = data.messages
+    conversationSkills = Array.isArray(data.skills) ? data.skills : []
+    if (conversation.surface !== surface) {
+      navigate(`/app/${conversation.surface}/${conversation.id}`, { replace: true })
+      return null
+    }
+  }
+
+  let projectId = conversation?.projectId || null
+  let projectName = null
+  if (!conversation) {
+    const requestedProject = new URLSearchParams(location.search).get('project')
+    if (requestedProject) {
+      try {
+        const data = await api(`/api/projects/${encodeURIComponent(requestedProject)}`)
+        projectId = data.project.id
+        projectName = data.project.name
+      } catch { projectId = null }
+    }
+  }
+
+  let selectedModel = conversation?.model || prefs.defaultModel || 'auto'
+  if (!conversation && selectedModel !== 'auto') {
+    const candidate = modelById(models, selectedModel)
+    if (!candidate || !candidate.available) selectedModel = 'auto'
+  }
+
+  /* ------------------------------- State ---------------------------------- */
+  let streaming = false
+  let abortCtrl = null
+  let pendingAttachments = []
+  let pendingReferences = []
+  let workspaceEl = null
+  let textarea = null
+  let sendBtn = null
+  let attachBtn = null
+  let composerEl = null
+  let attachMenu = null
+  let composerAttachments = null
+  let refsBar = null
+  let refsStatus = null
+  let bannerEl = null
+  let bannerText = null
+  let titleNode = null
+  let workbench = null
+  let frame = 0
+  let assistantDraft = null
+  let chatScroll = null
+  let chatInner = null
+  let openPanelId = null
+  let openMenuEl = null
+  // Skills enabled for this conversation. For a brand-new chat the set is held
+  // here and sent when the conversation is created with the first message.
+  let enabledSkills = new Set(conversationSkills)
+  let skillsBtn = null
+  let skillsMenu = null
+  let skillsWrap = null
+  let skillsCountEl = null
+  const messageEls = new Map()
+  const messageSwipe = new Map()
+
+  function authorFor(message) {
+    return message.role === 'user' ? (user?.displayName || 'You') : meta.assistant
+  }
+
+  /* ----------------------------- Model picker ----------------------------- */
+  const modelLabelEl = h('span', { class: 'label' }, 'Auto')
+  const modelBtn = h('button', {
+    type: 'button', class: 'model-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'Choose a model',
+    onClick: (event) => { event.stopPropagation(); toggleModelMenu() },
+  }, icon('cpu', 15), modelLabelEl, icon('chevron', 14))
+  const modelMenu = h('div', { class: 'menu', role: 'menu', 'aria-label': 'Models', hidden: true })
+  const modelWrap = h('div', { class: 'menu-wrap' }, modelBtn, modelMenu)
+
+  function selectedUnavailable() {
+    if (selectedModel === 'auto') return null
+    const entry = modelById(models, selectedModel)
+    return entry && !entry.available ? entry : null
+  }
+
+  function renderModelButton() {
+    let label
+    if (selectedModel === 'auto') {
+      const first = available()[0]
+      label = first ? `Auto · ${first.label}` : 'No model connected'
+    } else {
+      const entry = modelById(models, selectedModel)
+      label = `${entry?.label || selectedModel}${entry && !entry.available ? ' · needs key' : ''}`
+    }
+    modelLabelEl.textContent = label
+    modelBtn.title = label
+  }
+
+  function renderModelMenu() {
+    const menuItem = ({ iconName, title, sub, selected = false, disabled = false, onClick }) => h('button', {
+      type: 'button', class: 'menu-item', role: 'menuitemradio', 'aria-checked': String(selected), disabled, onClick,
+    },
+      icon(iconName, 16),
+      h('span', { class: 'grow' }, title, sub ? h('small', null, sub) : null),
+      selected ? h('span', { class: 'checkmark' }, icon('check', 15)) : null,
+    )
+    const first = available()[0]
+    modelMenu.replaceChildren(
+      h('p', { class: 'menu-head' }, 'Model for this conversation'),
+      menuItem({
+        iconName: 'zap', title: 'Auto',
+        sub: first ? `Starts with ${first.label} and fails over` : 'No provider connected yet',
+        selected: selectedModel === 'auto', onClick: () => chooseModel('auto'),
+      }),
+      h('div', { class: 'menu-sep' }),
+      ...models.map((entry) => menuItem({
+        iconName: 'cpu',
+        title: entry.label,
+        sub: entry.available ? `${entry.providerName} · ${contextLabel(entry.contextWindow)} · ${entry.coding} for code` : `Needs ${entry.requirement} on the server`,
+        selected: selectedModel === entry.id,
+        disabled: !entry.available,
+        onClick: () => chooseModel(entry.id),
+      })),
+      h('p', { class: 'menu-note' }, 'You can also ', h('a', { class: 'link-accent', href: '/app/models', 'data-link': '', onClick: (event) => { event.stopPropagation(); closeMenus() } }, 'open model setup'), ' to see which server secrets are missing.'),
+    )
+  }
+
+  function closeAttachMenu() {
+    if (attachMenu) attachMenu.setAttribute('hidden', '')
+    attachBtn?.setAttribute('aria-expanded', 'false')
+  }
+
+  function closeSkillsMenu() {
+    if (skillsMenu) skillsMenu.setAttribute('hidden', '')
+    skillsBtn?.setAttribute('aria-expanded', 'false')
+  }
+
+  function closeMenus() {
+    modelMenu.setAttribute('hidden', '')
+    modelBtn.setAttribute('aria-expanded', 'false')
+    const menu = document.getElementById('conversation-menu')
+    if (menu) menu.setAttribute('hidden', '')
+    document.getElementById('conversation-menu-btn')?.setAttribute('aria-expanded', 'false')
+    closeAttachMenu()
+    closeSkillsMenu()
+  }
+
+  function toggleModelMenu(force) {
+    const willOpen = typeof force === 'boolean' ? force : modelMenu.hasAttribute('hidden')
+    closeMenus()
+    if (!willOpen) return
+    renderModelMenu()
+    modelMenu.removeAttribute('hidden')
+    modelBtn.setAttribute('aria-expanded', 'true')
+  }
+
+  function toggleAttachMenu(force) {
+    if (!attachMenu) return
+    const willOpen = typeof force === 'boolean' ? force : attachMenu.hasAttribute('hidden')
+    if (streaming) return
+    if (willOpen) {
+      // Opening the attach menu closes the other menus without closing itself.
+      modelMenu.setAttribute('hidden', '')
+      modelBtn.setAttribute('aria-expanded', 'false')
+      const menu = document.getElementById('conversation-menu')
+      if (menu) menu.setAttribute('hidden', '')
+      document.getElementById('conversation-menu-btn')?.setAttribute('aria-expanded', 'false')
+    }
+    if (willOpen) attachMenu.removeAttribute('hidden')
+    else attachMenu.setAttribute('hidden', '')
+    attachBtn.setAttribute('aria-expanded', String(willOpen))
+  }
+
+  async function chooseModel(next) {
+    if (streaming) {
+      toast('Wait for the current reply to finish before switching models.', 'info')
+      return
+    }
+    closeMenus()
+    if (next === selectedModel) return
+    selectedModel = next
+    renderModelButton()
+    updateBanner()
+    syncSend()
+    if (conversation) {
+      try {
+        const data = await api(`/api/conversations/${conversation.id}`, { method: 'PATCH', body: { model: next } })
+        conversation.model = data.conversation.model
+      } catch (error) {
+        toast(error.message || 'Could not save the model choice.', 'error')
+      }
+    }
+  }
+
+  document.addEventListener('click', (event) => {
+    if (!workspaceEl?.isConnected) return
+    const target = event.target
+    if (attachMenu && !attachMenu.hasAttribute('hidden') && !target.closest?.('#composer-attach-wrap')) closeAttachMenu()
+    if (skillsMenu && !skillsMenu.hasAttribute('hidden') && !target.closest?.('#composer-skills-wrap')) closeSkillsMenu()
+    if (!modelWrap.contains(target) && !target.closest?.('#conversation-menu-wrap')) {
+      modelMenu.setAttribute('hidden', '')
+      modelBtn.setAttribute('aria-expanded', 'false')
+      const menu = document.getElementById('conversation-menu')
+      if (menu) menu.setAttribute('hidden', '')
+      document.getElementById('conversation-menu-btn')?.setAttribute('aria-expanded', 'false')
+    }
+  })
+
+  /* -------------------------- Conversation actions -------------------------- */
+  titleNode = h('span', null, conversation?.title || (surface === 'code' ? 'New chat with Sable Code' : surface === 'buffy' ? 'New chat with Buffy' : 'New chat'))
+
+  function syncTopbarTitle() {
+    if (!conversation || !workspaceEl) return
+    // Keep the same text node the shell was given (so later updates still land),
+    // unless something replaced it while the conversation was loading.
+    titleNode.textContent = conversation.title
+    const topbarTitle = workspaceEl.querySelector('.topbar-title')
+    if (topbarTitle && !topbarTitle.contains(titleNode)) topbarTitle.replaceChildren(titleNode)
+    document.title = `${conversation.title} · Sable`
+  }
+
+  // Sidebar actions (rename, pin, archive) on the conversation that is open here.
+  window.addEventListener('sable:conversation-updated', (event) => {
+    if (!workspaceEl?.isConnected) return
+    const updated = event.detail?.conversation
+    if (!conversation || !updated || updated.id !== conversation.id) return
+    Object.assign(conversation, updated)
+    syncTopbarTitle()
+    renderConversationMenu()
+  })
+
+  function renameConversation() {
+    if (!conversation) return
+    closeMenus()
+    const input = h('input', { class: 'input', id: 'rename-input', type: 'text', value: conversation.title, maxlength: '100', required: true })
+    let modal
+    const save = async () => {
+      const title = input.value.trim()
+      if (!title) { input.focus(); return }
+      saveBtn.disabled = true
+      try {
+        const data = await api(`/api/conversations/${conversation.id}`, { method: 'PATCH', body: { title } })
+        conversation.title = data.conversation.title
+        modal.close()
+        syncTopbarTitle()
+        toast('Conversation renamed.', 'success')
+        refreshRecents(workspaceEl, conversation.id)
+      } catch (error) {
+        saveBtn.disabled = false
+        toast(error.message || 'Could not rename the conversation.', 'error')
+      }
+    }
+    const cancelBtn = h('button', { type: 'button', class: 'btn btn-secondary', onClick: () => modal.close() }, 'Cancel')
+    const saveBtn = h('button', { type: 'button', class: 'btn btn-primary', onClick: save }, 'Save title')
+    const form = h('form', { onSubmit: (event) => { event.preventDefault(); save() } },
+      h('div', { class: 'field' }, h('label', { for: 'rename-input' }, 'Conversation title'), input),
+    )
+    modal = openModal({ title: 'Rename conversation', content: form, footer: [cancelBtn, saveBtn] })
+    setTimeout(() => input.select(), 40)
+  }
+
+  async function undoDeleteConversation(target) {
+    try {
+      await api(`/api/conversations/${encodeURIComponent(target.id)}/restore`, { method: 'POST' })
+      toast('Conversation restored.', 'success')
+      if (location.pathname === `/app/${surface}` && !conversation && !streaming) {
+        navigate(`/app/${target.surface}/${target.id}`)
+      } else {
+        refreshRecents(document.querySelector('.workspace'), conversation?.id || null)
+      }
+    } catch (error) {
+      toast(error.message || 'That conversation could not be restored.', 'error')
+    }
+  }
+
+  async function deleteConversation() {
+    if (!conversation) return
+    closeMenus()
+    const ok = await confirmDialog({
+      title: 'Delete this conversation?',
+      message: 'It disappears from your list straight away. You can undo for a few seconds; after that every message in the thread is removed permanently.',
+      confirmLabel: 'Delete conversation', danger: true,
+    })
+    if (!ok) return
+    const target = { ...conversation }
+    try {
+      await api(`/api/conversations/${target.id}`, { method: 'DELETE' })
+      conversation = null
+      navigate(`/app/${surface}`, { replace: true })
+      refreshRecents(document.querySelector('.workspace'), null)
+      toast('Conversation deleted.', 'success', { duration: 8000, action: { label: 'Undo', onClick: () => undoDeleteConversation(target) } })
+    } catch (error) {
+      toast(error.message || 'Could not delete the conversation.', 'error')
+    }
+  }
+
+  async function patchConversation(patch, successMessage) {
+    if (!conversation) return
+    closeMenus()
+    try {
+      const data = await api(`/api/conversations/${conversation.id}`, { method: 'PATCH', body: patch })
+      Object.assign(conversation, data.conversation)
+      refreshRecents(workspaceEl, conversation.id)
+      if (successMessage) toast(successMessage, 'success')
+    } catch (error) {
+      toast(error.message || 'Could not update the conversation.', 'error')
+    }
+  }
+
+  async function togglePinned() {
+    if (!conversation) return
+    const next = !conversation.pinned
+    await patchConversation({ pinned: next }, next ? 'Conversation pinned to the top of Recents.' : 'Conversation unpinned.')
+  }
+
+  async function toggleArchived() {
+    if (!conversation) return
+    const next = !conversation.archived
+    await patchConversation({ archived: next }, next ? 'Conversation archived. Find it under Archived in the sidebar.' : 'Conversation restored to Recents.')
+  }
+
+  async function copyTranscript() {
+    if (!conversation) return
+    closeMenus()
+    try {
+      const data = await api(`/api/conversations/${conversation.id}/transcript`)
+      await copyText(data.transcript, 'Full transcript copied.')
+    } catch (error) {
+      toast(error.message || 'Could not copy the transcript.', 'error')
+    }
+  }
+
+  function renderConversationMenu() {
+    const menu = document.getElementById('conversation-menu')
+    if (!menu || !conversation) return
+    menu.replaceChildren(
+      h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: togglePinned }, icon('pin', 16), h('span', { class: 'grow' }, conversation.pinned ? 'Unpin conversation' : 'Pin conversation')),
+      h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: toggleArchived }, icon('archive', 16), h('span', { class: 'grow' }, conversation.archived ? 'Unarchive conversation' : 'Archive conversation')),
+      h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: copyTranscript }, icon('copy', 16), h('span', { class: 'grow' }, 'Copy full transcript')),
+      h('div', { class: 'menu-sep' }),
+      h('button', { type: 'button', class: 'menu-item', role: 'menuitem', onClick: renameConversation }, icon('pencil', 16), h('span', { class: 'grow' }, 'Rename')),
+      h('button', { type: 'button', class: 'menu-item danger', role: 'menuitem', onClick: deleteConversation }, icon('trash', 16), h('span', { class: 'grow' }, 'Delete conversation')),
+      projectId ? h('div', { class: 'menu-sep' }) : null,
+      projectId ? h('a', { class: 'menu-item', href: `/app/projects/${projectId}`, 'data-link': '', onClick: closeMenus }, icon('folder', 16), h('span', { class: 'grow' }, 'Open linked project')) : null,
+    )
+  }
+
+  const convMenu = conversation
+    ? h('div', { class: 'menu-wrap', id: 'conversation-menu-wrap' },
+      h('button', {
+        type: 'button', class: 'btn btn-ghost btn-icon', id: 'conversation-menu-btn', 'aria-label': 'Conversation options', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
+        onClick: (event) => {
+          event.stopPropagation()
+          const menu = document.getElementById('conversation-menu')
+          const willOpen = menu.hasAttribute('hidden')
+          closeMenus()
+          if (willOpen) { renderConversationMenu(); menu.removeAttribute('hidden'); event.currentTarget.setAttribute('aria-expanded', 'true') }
+        },
+      }, icon('more', 18)),
+      h('div', { class: 'menu', id: 'conversation-menu', role: 'menu', hidden: true }),
+    )
+    : null
+
+  /* -------------------------------- Chat UI -------------------------------- */
+
+  chatScroll = h('div', { class: 'chat-scroll' })
+  chatInner = h('div', { class: 'chat-inner' })
+  chatScroll.appendChild(chatInner)
+  chatInner.setAttribute('aria-live', 'polite')
+
+  function scrollToEnd(force = false) {
+    const nearBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 180
+    if (force || nearBottom) requestAnimationFrame(() => { chatScroll.scrollTop = chatScroll.scrollHeight })
+  }
+
+  function assistantModelBadge(message) {
+    if (!message.model) return null
+    const entry = modelById(models, message.model)
+    return h('span', { class: 'badge' }, entry?.label || message.model)
+  }
+
+  function attachmentsRow(attachments) {
+    if (!attachments?.length) return null
+    return h('div', { class: 'msg-attachments' }, ...attachments.map((file) => h('span', { class: 'chip' },
+      icon(attachmentIcon(file), 14),
+      h('span', { class: 'chip-name' }, file.name),
+      attachmentKindLabel(file) ? h('span', { class: 'chip-kind' }, attachmentKindLabel(file)) : null,
+    )))
+  }
+
+  function buildAssistantBody(container, message, streamingNow) {
+    if (!message.content) {
+      if (streamingNow) container.replaceChildren(h('div', { class: 'typing', 'aria-label': 'Assistant is typing' }, h('span'), h('span'), h('span')))
+      else container.replaceChildren()
+      return
+    }
+    container.innerHTML = renderMarkdown(message.content)
+    // In Sable Code, each fenced code block can be compared with (and applied
+    // to) the workbench scratchpad. Only complete replies get the button.
+    if (surface === 'code' && !streamingNow && workbench) {
+      enhanceCodeBlocks(container, { onDiff: (blockCode) => workbench.openDiffForSuggestion(blockCode) })
+    }
+    if (streamingNow) container.appendChild(h('span', { class: 'stream-caret', 'aria-hidden': 'true' }))
+  }
+
+  function actionsRow(message) {
+    const row = h('div', { class: 'msg-actions' })
+    if (message.content) {
+      row.appendChild(h('button', { type: 'button', class: 'btn btn-ghost', onClick: () => copyText(message.content, 'Reply copied.') }, icon('copy', 14), 'Copy'))
+    }
+    if (message.status === 'error') {
+      row.appendChild(h('span', { class: 'msg-error-note' }, icon('alert', 14), message.meta?.error || 'This reply was interrupted.'))
+    }
+    return row
+  }
+
+  /* --------------------------- Message interactions ------------------------ */
+
+  function closeContextMenu() {
+    if (!openMenuEl) return
+    openMenuEl.remove()
+    openMenuEl = null
+  }
+
+  function setPanel(article, open) {
+    const panel = article.querySelector('.msg-swipe-panel')
+    if (!panel) return
+    panel.inert = !open
+    panel.setAttribute('aria-hidden', String(!open))
+    article.classList.toggle('panel-open', open)
+  }
+
+  function closeOtherPanels(exceptId = null) {
+    for (const [msgId, controls] of messageSwipe) {
+      if (msgId === exceptId) continue
+      const el = messageEls.get(msgId)
+      if (openPanelId === msgId || el?.classList.contains('panel-open')) {
+        setPanel(el, false)
+        if (controls.isDragging() || el?.classList.contains('is-swiping')) continue
+        controls.reset()
+      }
+    }
+    if (openPanelId !== exceptId) openPanelId = null
+  }
+
+  function closeAllPanels() {
+    closeOtherPanels(null)
+    closeContextMenu()
+  }
+
+  function focusComposer() {
+    if (streaming || !textarea || textarea.disabled) return
+    try { textarea.focus({ preventScroll: true }) } catch { textarea.focus() }
+  }
+
+  function addReference(message) {
+    if (!message || message.deleted) { toast('That message was deleted and cannot be referenced.', 'info'); return }
+    if (String(message.id).startsWith('temp-') || message.status === 'streaming') {
+      toast('Wait until the message has finished sending before referencing it.', 'info')
+      return
+    }
+    if (pendingReferences.some((ref) => ref.id === message.id)) {
+      toast('That message is already in your references.', 'info')
+      focusComposer()
+      return
+    }
+    if (pendingReferences.length >= MAX_REFERENCES) {
