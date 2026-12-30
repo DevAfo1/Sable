@@ -210,15 +210,21 @@ export function registerWorkspaceRoutes(router) {
     const command = typeof body.command === 'string' ? body.command : ''
     const task = typeof body.task === 'string' ? body.task : 'run'
     const started = Date.now()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 25000)
     let response
     try {
       response = await fetch(new URL('/run', sandboxUrl).toString(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sandboxToken}` },
         body: JSON.stringify({ files, command, task, timeoutMs: 25000 }),
+        signal: controller.signal,
       })
     } catch (error) {
+      if (error?.name === 'AbortError') throw new ApiError(504, 'The sandbox timed out.')
       throw new ApiError(502, 'The sandbox could not be reached.')
+    } finally {
+      clearTimeout(timer)
     }
     let data = {}
     try { data = await response.json() } catch { data = {} }

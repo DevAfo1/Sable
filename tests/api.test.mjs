@@ -4063,6 +4063,52 @@ await test('video: confirmed account deletion removes the account’s videos and
   clearStubs()
 })
 
+
+await test('code workspace: create, list, file CRUD, preview, run honestly when unconfigured, and ownership', async () => {
+  const alice = await register('Alice Workspace', 'alice-ws@example.test', { ip: 'ip-alice-ws' })
+  const bob = await register('Bob Workspace', 'bob-ws@example.test', { ip: 'ip-bob-ws' })
+  // Create project
+  const created = await call('POST', '/api/code/projects', { cookie: alice.cookie, ip: 'ip-alice-ws', body: { name: 'Demo' } })
+  assert.equal(created.status, 201, created.text)
+  const projectId = created.data.project.id
+  // List
+  const listed = await call('GET', '/api/code/projects', { cookie: alice.cookie })
+  assert.equal(listed.status, 200)
+  assert.ok(listed.data.projects.some((p) => p.id === projectId))
+  // Add file
+  const file = await call('POST', `/api/code/projects/${projectId}/files`, { cookie: alice.cookie, ip: 'ip-alice-ws', body: { path: 'index.html', content: '<h1>hi</h1>' } })
+  assert.equal(file.status, 201, file.text)
+  const fileId = file.data.file.id
+  // Duplicate path refused
+  const dup = await call('POST', `/api/code/projects/${projectId}/files`, { cookie: alice.cookie, ip: 'ip-alice-ws', body: { path: 'index.html', content: 'x' } })
+  assert.equal(dup.status, 409)
+  // Read
+  const read = await call('GET', `/api/code/projects/${projectId}/files/${fileId}`, { cookie: alice.cookie })
+  assert.equal(read.status, 200)
+  assert.equal(read.data.file.content, '<h1>hi</h1>')
+  // Update content + path
+  const upd = await call('PUT', `/api/code/projects/${projectId}/files/${fileId}`, { cookie: alice.cookie, ip: 'ip-alice-ws', body: { content: '<h1>bye</h1>', path: 'main.html' } })
+  assert.equal(upd.status, 200, upd.text)
+  assert.equal(upd.data.file.path, 'main.html')
+  // Preview assembles
+  const preview = await call('GET', `/api/code/projects/${projectId}/preview`, { cookie: alice.cookie })
+  assert.equal(preview.status, 200)
+  assert.ok(typeof preview.data.html === 'string')
+  // Run is honest when unconfigured
+  const run = await call('POST', '/api/code/run', { cookie: alice.cookie, ip: 'ip-alice-ws', body: { projectId } })
+  assert.equal(run.status, 503)
+  assert.equal(run.data.code, 'not_configured')
+  // Ownership: bob cannot read
+  const foreign = await call('GET', `/api/code/projects/${projectId}`, { cookie: bob.cookie })
+  assert.equal(foreign.status, 404)
+  // Delete file + project
+  const delFile = await call('DELETE', `/api/code/projects/${projectId}/files/${fileId}`, { cookie: alice.cookie, ip: 'ip-alice-ws' })
+  assert.equal(delFile.status, 200)
+  const delProj = await call('DELETE', `/api/code/projects/${projectId}`, { cookie: alice.cookie, ip: 'ip-alice-ws' })
+  assert.equal(delProj.status, 200)
+})
+
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch
