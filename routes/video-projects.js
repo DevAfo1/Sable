@@ -83,6 +83,113 @@ async function insertProject(ctx, user, value) {
   return id
 }
 
+
+async function generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds) {
+  if (!ctx.env.OPENAI_API_KEY) {
+    throw new ApiError(503, 'AI generation is not set up on this deployment. The operator needs to set OPENAI_API_KEY.', {
+      code: 'not_configured', missing: ['OPENAI_API_KEY'],
+    })
+  }
+
+  const prompt = `Create a short video project from this idea: ${idea}
+Return only valid JSON with this shape:
+{
+  "title": "string",
+  "objective": "string",
+  "audience": "string",
+  "script": "string",
+  "scenes": [{"sceneId":"s1","startSeconds":0,"endSeconds":5,"caption":"string","mediaQuery":"short search query"}]
+}
+Rules: scenes must fit within ${durationSeconds} seconds, not overlap, and end after start. mediaQuery should be 2-4 words for Pixabay footage.`
+
+  let response
+  try {
+    response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ctx.env.OPENAI_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'user', content: prompt }],
+        response_format: { type: 'json_object' },
+        temperature: 0.7,
+      }),
+      signal: AbortSignal.timeout(60_000),
+    })
+  } catch (error) {
+    throw new ApiError(502, `Could not reach the AI service: ${error?.message || error}`, { code: 'unreachable' })
+  }
+  const text = await response.text().catch(() => '')
+  let data = null
+  try { data = text ? JSON.parse(text) : null } catch { data = null }
+  if (!response.ok) throw new ApiError(502, `The AI service returned ${response.status}.`, { code: 'upstream' })
+  const content = data?.choices?.[0]?.message?.content
+  let generated = null
+  try { generated = typeof content === 'string' ? JSON.parse(content) : null } catch { generated = null }
+  if (!generated || typeof generated !== 'object') {
+    throw new ApiError(502, 'The AI service did not return a valid project.', { code: 'invalid_generation' })
+  }
+
+  const media = []
+  const mediaIdsByScene = new Map()
+  if (ctx.env.PIXABAY_API_KEY) {
+    for (const scene of Array.isArray(generated.scenes) ? generated.scenes : []) {
+      const query = typeof scene.mediaQuery === 'string' ? scene.mediaQuery.trim() : ''
+      if (!query) continue
+      try {
+        const params = new URLSearchParams({ key: ctx.env.PIXABAY_API_KEY, q: query, per_page: '3', safesearch: 'true' })
+        const pixabayResponse = await fetch(`https://pixabay.com/api/videos/?${params}`, { signal: AbortSignal.timeout(20_000) })
+        const pixabayText = await pixabayResponse.text().catch(() => '')
+        let pixabayData = null
+        try { pixabayData = pixabayText ? JSON.parse(pixabayText) : null } catch { pixabayData = null }
+        const hit = Array.isArray(pixabayData?.hits) ? pixabayData.hits[0] : null
+        const video = hit?.videos?.medium || hit?.videos?.large || hit?.videos?.small || hit?.videos?.tiny
+        if (hit && video?.url) {
+          const mediaId = `pixabay_${hit.id}`
+          if (!media.some((item) => item.mediaId === mediaId)) {
+            media.push({
+              mediaId,
+              source: 'pixabay',
+              url: video.url,
+              name: (hit.tags || '').split(',')[0]?.trim() || `Pixabay video ${hit.id}`,
+              attribution: hit.user || 'Pixabay',
+              license: 'Pixabay License',
+            })
+          }
+          mediaIdsByScene.set(scene.sceneId, mediaId)
+        }
+      } catch {
+        // Keep the project usable even if one Pixabay lookup fails.
+      }
+    }
+  }
+
+  const scenes = (Array.isArray(generated.scenes) ? generated.scenes : []).map((scene) => ({
+    sceneId: typeof scene.sceneId === 'string' ? scene.sceneId : `s${Math.random().toString(36).slice(2, 8)}`,
+    startSeconds: Number.isFinite(scene.startSeconds) ? scene.startSeconds : 0,
+    endSeconds: Number.isFinite(scene.endSeconds) ? scene.endSeconds : 1,
+    mediaId: mediaIdsByScene.get(scene.sceneId) || '',
+    caption: typeof scene.caption === 'string' ? scene.caption : '',
+  }))
+
+  const { value, errors } = validateVideoProject({
+    title: generated.title,
+    objective: generated.objective,
+    audience: generated.audience,
+    aspectRatio,
+    durationSeconds,
+    script: generated.script,
+    scenes,
+    media,
+  })
+  if (errors.length) {
+    throw new ApiError(502, errors.join(' '), { code: 'invalid_generation' })
+  }
+  return value
+}
+
 export function registerVideoProjectRoutes(router) {
   router.get('/api/video-projects', async (ctx) => {
     const user = await requireUser(ctx)
@@ -213,102 +320,7 @@ Rules: scenes must fit within durationSeconds, not overlap, and end after start.
 
     await enforceRateLimit(ctx.env, `video-project:pipeline:${user.id}`, 10, 600, 'You have generated too many projects recently. Try again later.')
 
-    const prompt = `Create a short video project from this idea: ${idea}
-Return only valid JSON with this shape:
-{
-  "title": "string",
-  "objective": "string",
-  "audience": "string",
-  "script": "string",
-  "scenes": [{"sceneId":"s1","startSeconds":0,"endSeconds":5,"caption":"string","mediaQuery":"short search query"}]
-}
-Rules: scenes must fit within ${durationSeconds} seconds, not overlap, and end after start. mediaQuery should be 2-4 words for Pixabay footage.`
-
-    let response
-    try {
-      response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${ctx.env.OPENAI_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          messages: [{ role: 'user', content: prompt }],
-          response_format: { type: 'json_object' },
-          temperature: 0.7,
-        }),
-        signal: AbortSignal.timeout(60_000),
-      })
-    } catch (error) {
-      throw new ApiError(502, `Could not reach the AI service: ${error?.message || error}`, { code: 'unreachable' })
-    }
-    const text = await response.text().catch(() => '')
-    let data = null
-    try { data = text ? JSON.parse(text) : null } catch { data = null }
-    if (!response.ok) throw new ApiError(502, `The AI service returned ${response.status}.`, { code: 'upstream' })
-    const content = data?.choices?.[0]?.message?.content
-    let generated = null
-    try { generated = typeof content === 'string' ? JSON.parse(content) : null } catch { generated = null }
-    if (!generated || typeof generated !== 'object') {
-      throw new ApiError(502, 'The AI service did not return a valid project.', { code: 'invalid_generation' })
-    }
-
-    const media = []
-    const mediaIdsByScene = new Map()
-    if (ctx.env.PIXABAY_API_KEY) {
-      for (const scene of Array.isArray(generated.scenes) ? generated.scenes : []) {
-        const query = typeof scene.mediaQuery === 'string' ? scene.mediaQuery.trim() : ''
-        if (!query) continue
-        try {
-          const params = new URLSearchParams({ key: ctx.env.PIXABAY_API_KEY, q: query, per_page: '3', safesearch: 'true' })
-          const pixabayResponse = await fetch(`https://pixabay.com/api/videos/?${params}`, { signal: AbortSignal.timeout(20_000) })
-          const pixabayText = await pixabayResponse.text().catch(() => '')
-          let pixabayData = null
-          try { pixabayData = pixabayText ? JSON.parse(pixabayText) : null } catch { pixabayData = null }
-          const hit = Array.isArray(pixabayData?.hits) ? pixabayData.hits[0] : null
-          const video = hit?.videos?.medium || hit?.videos?.large || hit?.videos?.small || hit?.videos?.tiny
-          if (hit && video?.url) {
-            const mediaId = `pixabay_${hit.id}`
-            if (!media.some((item) => item.mediaId === mediaId)) {
-              media.push({
-                mediaId,
-                source: 'pixabay',
-                url: video.url,
-                name: (hit.tags || '').split(',')[0]?.trim() || `Pixabay video ${hit.id}`,
-                attribution: hit.user || 'Pixabay',
-                license: 'Pixabay License',
-              })
-            }
-            mediaIdsByScene.set(scene.sceneId, mediaId)
-          }
-        } catch {
-          // Keep the project usable even if one Pixabay lookup fails.
-        }
-      }
-    }
-
-    const scenes = (Array.isArray(generated.scenes) ? generated.scenes : []).map((scene) => ({
-      sceneId: typeof scene.sceneId === 'string' ? scene.sceneId : `s${Math.random().toString(36).slice(2, 8)}`,
-      startSeconds: Number.isFinite(scene.startSeconds) ? scene.startSeconds : 0,
-      endSeconds: Number.isFinite(scene.endSeconds) ? scene.endSeconds : 1,
-      mediaId: mediaIdsByScene.get(scene.sceneId) || '',
-      caption: typeof scene.caption === 'string' ? scene.caption : '',
-    }))
-
-    const { value, errors } = validateVideoProject({
-      title: generated.title,
-      objective: generated.objective,
-      audience: generated.audience,
-      aspectRatio,
-      durationSeconds,
-      script: generated.script,
-      scenes,
-      media,
-    })
-    if (errors.length) {
-      throw new ApiError(502, errors.join(' '), { code: 'invalid_generation' })
-    }
+    const value = await generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds)
 
     const id = await insertProject(ctx, user, value)
     await audit(ctx.env, {
@@ -316,6 +328,21 @@ Rules: scenes must fit within ${durationSeconds} seconds, not overlap, and end a
     })
     const project = await loadProject(ctx.env, id, user.id)
     return json({ project, openreel: toOpenReelProject(project) }, 201)
+  })
+
+  router.post('/api/video-projects/storyboard', async (ctx) => {
+    const user = await requireUser(ctx)
+    const body = await readJson(ctx.request, 16_000)
+    const idea = typeof body.idea === 'string' ? body.idea.trim() : ''
+    if (!idea) throw new ApiError(400, 'Write an idea for the video.', { code: 'invalid_idea' })
+
+    const aspectRatio = ['9:16', '1:1', '16:9'].includes(body.aspectRatio) ? body.aspectRatio : '9:16'
+    const durationSeconds = Number.isFinite(body.durationSeconds) ? Math.round(body.durationSeconds) : 30
+
+    await enforceRateLimit(ctx.env, `video-project:storyboard:${user.id}`, 10, 600, 'You have generated too many storyboards recently. Try again later.')
+
+    const value = await generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds)
+    return json({ project: value })
   })
 
   router.get('/api/video-projects/:id', async (ctx) => {
