@@ -86,6 +86,10 @@ Provider credentials are **server secrets**. Set them in the host's secret setti
 | `GROQ_API_KEY` | Groq | Llama 3.3 70B; free tier with limits |
 | `OPENROUTER_API_KEY` | OpenRouter | Llama 3.3 70B free variant; limits vary |
 | `OLLAMA_BASE_URL` | Ollama | Public HTTPS base URL of your Ollama server (no `/v1`; Sable appends it) |
+| `OMNIROUTE_BASE_URL` | OmniRoute | Public HTTPS base URL of your OmniRoute gateway (no `/v1`; Sable appends it) |
+| `OMNIROUTE_API_KEY` | OmniRoute | API key created in the OmniRoute dashboard |
+
+OmniRoute is a separate self-hosted gateway. Run it with `npm install -g omniroute` and `omniroute`, or with Docker (`docker run -d -p 20128:20128 -v omniroute-data:/app/data cheaperinference/omniroute:latest`), connect your providers, create an API key, then set both OmniRoute secrets. Sable uses the `auto` model and treats it as text-only.
 
 `.env.example` lists the same names for reference only. It is not read by the Worker and must never hold real values.
 

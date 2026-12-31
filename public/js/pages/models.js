@@ -9,6 +9,7 @@ const PROVIDER_LINKS = {
   groq: { label: 'console.groq.com/keys', href: 'https://console.groq.com/keys' },
   openrouter: { label: 'openrouter.ai/keys', href: 'https://openrouter.ai/keys' },
   ollama: { label: 'ollama.com/download', href: 'https://ollama.com/download' },
+  omniroute: { label: 'github.com/cheaper-inference/OmniRoute', href: 'https://github.com/cheaper-inference/OmniRoute' },
 }
 
 const ENV_ROWS = [
@@ -16,6 +17,8 @@ const ENV_ROWS = [
   ['GROQ_API_KEY', 'Groq', 'API key from Groq Cloud. A free tier with rate limits is available.', 'groq'],
   ['OPENROUTER_API_KEY', 'OpenRouter', 'API key from OpenRouter. The free model has daily limits.', 'openrouter'],
   ['OLLAMA_BASE_URL', 'Ollama', 'Public HTTPS base URL of your Ollama server (no /v1 suffix). Sable appends /v1 itself.', 'ollama'],
+  ['OMNIROUTE_BASE_URL', 'OmniRoute', 'Public HTTPS base URL of your OmniRoute server (no /v1 suffix). Sable appends /v1 itself.', 'omniroute'],
+  ['OMNIROUTE_API_KEY', 'OmniRoute', 'API key from the OmniRoute dashboard (API Keys page).', 'omniroute'],
 ]
 
 function contextLabel(size) {
@@ -63,7 +66,7 @@ function setupSteps() {
   return h('ol', { class: 'step-list' },
     h('li', null, h('div', null,
       h('strong', null, 'Choose a provider and create a credential. '),
-      'Use the links in the table above. OpenAI is paid per use; Groq, OpenRouter and Ollama have free options. For Ollama, you need a server that is reachable from the internet over HTTPS.',
+      'Use the links in the table above. OpenAI is paid per use; Groq, OpenRouter and Ollama have free options. For Ollama, you need a server that is reachable from the internet over HTTPS. OmniRoute is a separate self-hosted gateway: run it with npm or Docker, connect your providers, create an API key, and set both OmniRoute variables.',
     )),
     h('li', null, h('div', null,
       h('strong', null, 'Store it as a server secret. '),

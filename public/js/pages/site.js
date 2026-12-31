@@ -195,7 +195,7 @@ export function landingPage() {
         h('li', { class: 'step' },
           h('div', { class: 'step-num' }, '02'),
           h('h3', null, 'Connect a provider'),
-          h('p', null, 'Add one secret to your deployment, such as ', h('code', null, 'GROQ_API_KEY'), ' or ', h('code', null, 'OPENAI_API_KEY'), '. Or point ', h('code', null, 'OLLAMA_BASE_URL'), ' at your own machine. The Models page shows what is ready.'),
+          h('p', null, 'Add one secret to your deployment, such as ', h('code', null, 'GROQ_API_KEY'), ' or ', h('code', null, 'OPENAI_API_KEY'), '. Or point ', h('code', null, 'OLLAMA_BASE_URL'), ' at your own machine, or connect OmniRoute with ', h('code', null, 'OMNIROUTE_BASE_URL'), ' and ', h('code', null, 'OMNIROUTE_API_KEY'), '. The Models page shows what is ready.'),
         ),
         h('li', { class: 'step' },
           h('div', { class: 'step-num' }, '03'),

@@ -4477,6 +4477,54 @@ await test('pixabay search: not configured without PIXABAY_API_KEY', async () =>
 })
 
 
+await test('omniroute provider needs both a base URL and an API key, then routes chat to /v1/chat/completions', async () => {
+  const user = await register('OmniRoute User', 'omniroute-user@example.test', { ip: 'ip-omniroute-user' })
+  const base = 'https://omniroute.example.test'
+
+  const noKey = await call('GET', '/api/models', {
+    cookie: user.cookie,
+    ip: 'ip-omniroute-user',
+    withEnv: { ...env, OPENAI_API_KEY: '', OMNIROUTE_BASE_URL: base, OMNIROUTE_API_KEY: '' },
+  })
+  assert.equal(noKey.status, 200, noKey.text)
+  const noKeyModel = noKey.data.models.find((model) => model.id === 'omniroute:auto')
+  assert.equal(noKeyModel.available, false)
+  assert.equal(noKeyModel.requirement, 'OMNIROUTE_BASE_URL and OMNIROUTE_API_KEY')
+
+  const noBase = await call('GET', '/api/models', {
+    cookie: user.cookie,
+    ip: 'ip-omniroute-user',
+    withEnv: { ...env, OPENAI_API_KEY: '', OMNIROUTE_BASE_URL: '', OMNIROUTE_API_KEY: 'test-omniroute-key' },
+  })
+  assert.equal(noBase.status, 200, noBase.text)
+  assert.equal(noBase.data.models.find((model) => model.id === 'omniroute:auto').available, false)
+
+  const withRoute = { ...env, OPENAI_API_KEY: '', OMNIROUTE_BASE_URL: base, OMNIROUTE_API_KEY: 'test-omniroute-key' }
+  const ready = await call('GET', '/api/models', { cookie: user.cookie, ip: 'ip-omniroute-user', withEnv: withRoute })
+  assert.equal(ready.status, 200, ready.text)
+  assert.equal(ready.data.models.find((model) => model.id === 'omniroute:auto').available, true)
+
+  const created = await call('POST', '/api/conversations', {
+    cookie: user.cookie,
+    ip: 'ip-omniroute-user',
+    withEnv: withRoute,
+    body: { surface: 'chat', model: 'omniroute:auto' },
+  })
+  assert.equal(created.status, 201, created.text)
+  const before = upstream.length
+  const sent = await call('POST', `/api/conversations/${created.data.conversation.id}/messages`, {
+    cookie: user.cookie,
+    ip: 'ip-omniroute-user',
+    withEnv: withRoute,
+    body: { content: 'Hello through OmniRoute.', model: 'omniroute:auto' },
+  })
+  assert.equal(sent.status, 200, sent.text)
+  const request = upstream.slice(before).find((entry) => entry.method === 'POST')
+  assert.equal(request.url, `${base}/v1/chat/completions`)
+  assert.equal(request.headers.Authorization, 'Bearer test-omniroute-key')
+  assert.equal(request.body.model, 'auto')
+})
+
 /* -------------------------------- Summary -------------------------------- */
 
 globalThis.fetch = realFetch
