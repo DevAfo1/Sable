@@ -83,7 +83,7 @@ export function docsPage() {
     ),
 
     H2('providers', 'Connect a provider'),
-    P('Sable speaks the OpenAI Chat Completions protocol, which OpenAI, Groq, OpenRouter, Ollama and OmniRoute all expose. Each provider is enabled simply by the presence of its server-side setting:'),
+    P('Sable speaks the OpenAI Chat Completions protocol, which OpenAI, Groq, OpenRouter, Ollama and OmniRoute all expose. Each provider is enabled when all of its required server-side settings are present:'),
     providerTable(),
     P('Add provider keys through your host’s secret settings (in Freecode: ', h('strong', null, 'Project Secrets'), '). On your own Cloudflare deployment you can use ', C('wrangler secret put OPENAI_API_KEY'), '. For Ollama, set ', C('OLLAMA_BASE_URL'), ' to a public HTTPS address that reaches your Ollama server — Sable appends ', C('/v1'), ' itself. For OmniRoute, run the self-hosted OmniRoute gateway on your own server, set ', C('OMNIROUTE_BASE_URL'), ' to its public HTTPS address (no ', C('/v1'), '), and set ', C('OMNIROUTE_API_KEY'), ' to a key from its dashboard. The OmniRoute model routes with ', C('auto'), ' and accepts text only.'),
     CALLOUT('shield', h('strong', null, 'Keys never reach the browser. '), 'The Worker reads them from the environment, uses them only in the upstream request, and sends the browser nothing but a “Ready” or “Needs key” badge. Never paste a key into chat, a project file or the browser console.'),

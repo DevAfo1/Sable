@@ -2252,13 +2252,13 @@ await test('site builder: file tabs, dirty state, Save and Preview', async () =>
 })
 
 await test('site builder: autosave debounces edits, a failed save keeps the draft and shows the error, destroy cancels timers', async () => {
-  const auto = mountBuilder({ site: makeSite(), autoSaveMs: 25 })
+  const auto = mountBuilder({ site: makeSite(), autoSaveMs: 200 })
   try {
     typeInto(auto.builder.elements.editor, '<p>one</p>')
     await flush(5)
     assert.equal(auto.log.save.length, 0, 'nothing is sent before the debounce')
     typeInto(auto.builder.elements.editor, '<p>two</p>')
-    await flush(45)
+    await flush(250)
     assert.equal(auto.log.save.length, 1, 'two quick edits made one save')
     assert.equal(auto.log.save[0].html, '<p>two</p>')
     assert.equal(auto.builder.elements.status.textContent, 'Saved')
@@ -2267,10 +2267,10 @@ await test('site builder: autosave debounces edits, a failed save keeps the draf
     auto.builder.el.remove()
   }
 
-  const failing = mountBuilder({ site: makeSite(), autoSaveMs: 15, failSave: true })
+  const failing = mountBuilder({ site: makeSite(), autoSaveMs: 60, failSave: true })
   try {
     typeInto(failing.builder.elements.editor, '<p>lost?</p>')
-    await flush(40)
+    await flush(100)
     assert.equal(failing.log.save.length, 1)
     assert.equal(failing.builder.elements.status.textContent, 'Not saved — try again')
     assert.equal(failing.builder.elements.status.dataset.state, 'error')
@@ -2278,18 +2278,18 @@ await test('site builder: autosave debounces edits, a failed save keeps the draf
     assert.match(failing.builder.elements.error.textContent, /could not be saved right now/)
     assert.equal(failing.builder.isDirty(), true, 'the edit stays in the draft')
     assert.equal(failing.builder.getDraft().html, '<p>lost?</p>')
-    await flush(40)
+    await flush(100)
     assert.equal(failing.log.save.length, 1, 'a failed autosave does not loop')
   } finally {
     failing.builder.destroy()
     failing.builder.el.remove()
   }
 
-  const doomed = mountBuilder({ site: makeSite(), autoSaveMs: 20 })
+  const doomed = mountBuilder({ site: makeSite(), autoSaveMs: 60 })
   try {
     typeInto(doomed.builder.elements.editor, '<p>never sent</p>')
     doomed.builder.destroy()
-    await flush(45)
+    await flush(100)
     assert.equal(doomed.log.save.length, 0, 'destroy cancels a pending autosave')
   } finally {
     doomed.builder.el.remove()

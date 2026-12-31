@@ -176,7 +176,7 @@ export async function modelsPage() {
 
         h('section', { class: 'card', 'aria-labelledby': 'setup-heading' },
           h('h2', { id: 'setup-heading' }, 'Connect a provider'),
-          h('p', { class: 'card-sub' }, 'Each provider is enabled by one server-side setting. The table lists the exact names to use and where to get the credential.'),
+          h('p', { class: 'card-sub' }, 'Each provider is enabled by its server-side settings. The table lists the exact names to use and where to get the credential.'),
           h('div', { class: 'prose', style: { maxWidth: 'none' } },
             h('div', { class: 'table-wrap' },
               h('table', null,

@@ -8,11 +8,6 @@ export function videoProjectsPage() {
   const list = h('div', { class: 'video-project-list' })
 
   const title = h('input', { class: 'input', placeholder: 'Project title' })
-  const mediaSearch = h('input', { class: 'input', placeholder: 'Search Pixabay footage' })
-  const searchButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Search')
-  const searchResults = h('div', { class: 'video-search-results' })
-  const selectedMedia = []
-  const selectedList = h('div', { class: 'video-selected-media' })
   const aspectRatio = h('select', { class: 'input' },
     h('option', { value: '9:16' }, '9:16'),
     h('option', { value: '1:1' }, '1:1'),
@@ -37,6 +32,27 @@ export function videoProjectsPage() {
     }
   }
 
+  function addSceneRow(scene = {}) {
+    return {
+      sceneId: h('input', { class: 'input', value: scene.sceneId || '' }),
+      startSeconds: h('input', { class: 'input', type: 'number', value: String(scene.startSeconds ?? 0) }),
+      endSeconds: h('input', { class: 'input', type: 'number', value: String(scene.endSeconds ?? 1) }),
+      mediaId: h('input', { class: 'input', value: scene.mediaId || '' }),
+      caption: h('input', { class: 'input', value: scene.caption || '' }),
+    }
+  }
+
+  function addMediaRow(item = {}) {
+    return {
+      mediaId: h('input', { class: 'input', value: item.mediaId || '' }),
+      source: h('input', { class: 'input', value: item.source || 'pixabay' }),
+      url: h('input', { class: 'input', value: item.url || '' }),
+      name: h('input', { class: 'input', value: item.name || '' }),
+      attribution: h('input', { class: 'input', value: item.attribution || '' }),
+      license: h('input', { class: 'input', value: item.license || '' }),
+    }
+  }
+
   function renderProject(project) {
     const titleInput = h('input', { class: 'input', value: project.title })
     const statusSelect = h('select', { class: 'input' },
@@ -49,28 +65,15 @@ export function videoProjectsPage() {
     const durationInput = h('input', { class: 'input', type: 'number', min: '1', max: '3600', value: String(project.durationSeconds || 30) })
     const scenesBox = h('div', { class: 'video-scenes' })
     const mediaBox = h('div', { class: 'video-media' })
+    const sceneRows = (project.scenes || []).map(addSceneRow)
+    const mediaRows = (project.media || []).map(addMediaRow)
     const saveButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Save')
+    const exportButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Export OpenReel')
     const deleteButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Delete')
     const versionsButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Versions')
     const versionsBox = h('div', { class: 'video-versions', hidden: true })
     const addSceneButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Add scene')
     const addMediaButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Add media')
-
-    const sceneRows = (project.scenes || []).map((scene) => ({
-      sceneId: h('input', { class: 'input', value: scene.sceneId || '' }),
-      startSeconds: h('input', { class: 'input', type: 'number', value: String(scene.startSeconds ?? 0) }),
-      endSeconds: h('input', { class: 'input', type: 'number', value: String(scene.endSeconds ?? 1) }),
-      mediaId: h('input', { class: 'input', value: scene.mediaId || '' }),
-      caption: h('input', { class: 'input', value: scene.caption || '' }),
-    }))
-    const mediaRows = (project.media || []).map((item) => ({
-      mediaId: h('input', { class: 'input', value: item.mediaId || '' }),
-      source: h('input', { class: 'input', value: item.source || 'pixabay' }),
-      url: h('input', { class: 'input', value: item.url || '' }),
-      name: h('input', { class: 'input', value: item.name || '' }),
-      attribution: h('input', { class: 'input', value: item.attribution || '' }),
-      license: h('input', { class: 'input', value: item.license || '' }),
-    }))
 
     function renderScenes() {
       scenesBox.replaceChildren(...sceneRows.map((row) =>
@@ -90,24 +93,11 @@ export function videoProjectsPage() {
     renderMedia()
 
     addSceneButton.addEventListener('click', () => {
-      sceneRows.push({
-        sceneId: h('input', { class: 'input', value: `s${sceneRows.length + 1}` }),
-        startSeconds: h('input', { class: 'input', type: 'number', value: '0' }),
-        endSeconds: h('input', { class: 'input', type: 'number', value: '5' }),
-        mediaId: h('input', { class: 'input', value: '' }),
-        caption: h('input', { class: 'input', value: '' }),
-      })
+      sceneRows.push(addSceneRow())
       renderScenes()
     })
     addMediaButton.addEventListener('click', () => {
-      mediaRows.push({
-        mediaId: h('input', { class: 'input', value: `m${mediaRows.length + 1}` }),
-        source: h('input', { class: 'input', value: 'pixabay' }),
-        url: h('input', { class: 'input', value: '' }),
-        name: h('input', { class: 'input', value: '' }),
-        attribution: h('input', { class: 'input', value: '' }),
-        license: h('input', { class: 'input', value: '' }),
-      })
+      mediaRows.push(addMediaRow())
       renderMedia()
     })
 
@@ -141,6 +131,22 @@ export function videoProjectsPage() {
         await load()
       } catch (failure) {
         toast(failure?.message || 'Could not save project.', 'error')
+      }
+    })
+
+    exportButton.addEventListener('click', async () => {
+      try {
+        const data = await api(`/api/video-projects/${encodeURIComponent(project.projectId)}/openreel`)
+        const blob = new Blob([JSON.stringify(data.openreel, null, 2)], { type: 'application/json' })
+        const url = URL.createObjectURL(blob)
+        const link = h('a', { href: url, download: `${project.title || 'video-project'}.openreel.json` })
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        URL.revokeObjectURL(url)
+        toast('Exported OpenReel JSON.', 'success')
+      } catch (failure) {
+        toast(failure?.message || 'Could not export project.', 'error')
       }
     })
 
@@ -188,53 +194,6 @@ export function videoProjectsPage() {
       }
     })
 
-    const sceneOptions = (project.scenes || []).map((scene) =>
-      h('option', { value: scene.sceneId }, scene.sceneId),
-    )
-    const attachSceneSelect = h('select', { class: 'input' }, ...sceneOptions)
-    const attachQuery = h('input', { class: 'input', placeholder: 'Search Pixabay…' })
-    const attachSearchButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Search')
-    const attachResults = h('div', { class: 'video-attach-results' })
-    if (!sceneOptions.length) attachSceneSelect.disabled = true
-
-    attachSearchButton.addEventListener('click', async () => {
-      const query = attachQuery.value.trim()
-      if (!query) return
-      attachResults.replaceChildren(h('p', { class: 'hint' }, 'Searching…'))
-      try {
-        const data = await api(`/api/media/pixabay?q=${encodeURIComponent(query)}&per_page=6`)
-        const items = data.items || []
-        if (!items.length) {
-          attachResults.replaceChildren(h('p', { class: 'hint' }, 'No results.'))
-          return
-        }
-        attachResults.replaceChildren(...items.map((item) => {
-          const attachButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Attach to scene')
-          attachButton.addEventListener('click', async () => {
-            const sceneId = attachSceneSelect.value
-            if (!sceneId) return
-            try {
-              await api(`/api/video-projects/${encodeURIComponent(project.projectId)}/scenes/${encodeURIComponent(sceneId)}/media`, {
-                method: 'POST',
-                body: { media: item },
-              })
-              toast('Media attached to scene.', 'success')
-              await load()
-            } catch (failure) {
-              toast(failure?.message || 'Could not attach media.', 'error')
-            }
-          })
-          return h('div', { class: 'card', style: { padding: '8px', marginBottom: '8px', display: 'flex', gap: '8px', alignItems: 'center' } },
-            item.thumbnailUrl ? h('img', { src: item.thumbnailUrl, alt: item.name, width: '64', height: '36', style: { objectFit: 'cover' } }) : null,
-            h('span', { style: { flex: '1' } }, item.name),
-            attachButton,
-          )
-        }))
-      } catch (failure) {
-        attachResults.replaceChildren(h('p', { class: 'form-error' }, failure?.message || 'Could not search Pixabay.'))
-      }
-    })
-
     return h('div', { class: 'card', style: { marginBottom: '12px', padding: '12px' } },
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' } },
         titleInput,
@@ -246,11 +205,9 @@ export function videoProjectsPage() {
       scenesBox,
       h('h3', null, 'Media'),
       mediaBox,
-      h('h3', null, 'Attach Pixabay media to a scene'),
-      h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px' } }, attachSceneSelect, attachQuery, attachSearchButton),
-      attachResults,
       h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
         saveButton,
+        exportButton,
         deleteButton,
         versionsButton,
       ),
@@ -271,17 +228,6 @@ export function videoProjectsPage() {
           aspectRatio: aspectRatio.value,
           durationSeconds: Number(durationSeconds.value) || 30,
           script: script.value,
-          media: selectedMedia.map((item) => ({
-            mediaId: item.mediaId,
-            source: item.source,
-            url: item.url,
-            name: item.name,
-            attribution: item.attribution,
-            license: item.license,
-          })),
-          scenes: selectedMedia.length
-            ? [{ sceneId: 's1', startSeconds: 0, endSeconds: Math.min(5, Number(durationSeconds.value) || 30), mediaId: selectedMedia[0].mediaId }]
-            : [],
         },
       })
       toast('Project created.', 'success')
@@ -306,10 +252,6 @@ export function videoProjectsPage() {
         h('div', { class: 'field' }, h('label', null, 'Aspect ratio'), aspectRatio),
         h('div', { class: 'field' }, h('label', null, 'Duration (seconds)'), durationSeconds),
         h('div', { class: 'field' }, h('label', null, 'Script'), script),
-        h('div', { class: 'field' }, h('label', null, 'Pixabay footage'), mediaSearch),
-        searchButton,
-        searchResults,
-        selectedList,
         createButton,
       ),
       list,

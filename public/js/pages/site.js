@@ -81,6 +81,11 @@ export function siteFooter() {
           ['Docs', '/docs'],
           ['Blog', '/blog'],
           ['Trust & security', '/trust'],
+          ['Video', '/app/video'],
+          ['Images', '/app/images'],
+          ['Sites', '/app/sites'],
+          ['Code', '/app/code'],
+          ['Projects', '/app/projects'],
           ['Create account', '/signup'],
         ]),
         column('Legal', [

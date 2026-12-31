@@ -2,6 +2,7 @@ import { ApiError, clientIp, json, readJson } from '../lib/http.js'
 import { audit, enforceRateLimit, uuid } from '../lib/db.js'
 import { requireUser } from '../lib/security.js'
 import { validateVideoProject } from '../lib/video-project.js'
+import { toOpenReelProject } from '../lib/openreel-adapter.js'
 import { listAvailable, providerBaseUrl } from '../lib/ai.js'
 
 function mapProject(row, scenes, media) {
@@ -233,16 +234,14 @@ export function registerVideoProjectRoutes(router) {
   router.get('/api/video-projects', async (ctx) => {
     const user = await requireUser(ctx)
     const { results } = await ctx.env.DB.prepare(
-      'SELECT id, title, status, updated_at FROM video_projects WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50',
+      'SELECT id FROM video_projects WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50',
     ).bind(user.id).all()
-    return json({
-      projects: results.map((row) => ({
-        projectId: row.id,
-        title: row.title,
-        status: row.status,
-        updatedAt: new Date(row.updated_at).toISOString(),
-      })),
-    })
+    const projects = []
+    for (const row of results) {
+      const project = await loadProject(ctx.env, row.id, user.id)
+      if (project) projects.push(project)
+    }
+    return json({ projects })
   })
 
   router.post('/api/video-projects', async (ctx) => {
@@ -276,68 +275,16 @@ export function registerVideoProjectRoutes(router) {
     const aspectRatio = ['9:16', '1:1', '16:9'].includes(body.aspectRatio) ? body.aspectRatio : '9:16'
     const durationSeconds = Number.isFinite(body.durationSeconds) ? Math.round(body.durationSeconds) : 30
 
-    if (!ctx.env.OPENAI_API_KEY) {
-      throw new ApiError(503, 'AI generation is not set up on this deployment. The operator needs to set OPENAI_API_KEY.', {
-        code: 'not_configured', missing: ['OPENAI_API_KEY'],
-      })
-    }
+    await enforceRateLimit(ctx.env, `video-project:generate:${user.id}`, 10, 600, 'You have generated too many video projects recently. Try again later.')
 
-    await enforceRateLimit(ctx.env, `video-project:generate:${user.id}`, 10, 600, 'You have generated too many projects recently. Try again later.')
-
-    const prompt = `Create a short video project from this idea: ${idea}
-Return only valid JSON with this shape:
-{
-  "title": "string",
-  "objective": "string",
-  "audience": "string",
-  "aspectRatio": "${aspectRatio}",
-  "durationSeconds": ${durationSeconds},
-  "script": "string",
-  "scenes": [{"sceneId":"s1","startSeconds":0,"endSeconds":5,"caption":"string"}]
-}
-Rules: scenes must fit within durationSeconds, not overlap, and end after start.`
-
-    let response
-    try {
-      response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${ctx.env.OPENAI_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          messages: [{ role: 'user', content: prompt }],
-          response_format: { type: 'json_object' },
-          temperature: 0.7,
-        }),
-        signal: AbortSignal.timeout(60_000),
-      })
-    } catch (error) {
-      throw new ApiError(502, `Could not reach the AI service: ${error?.message || error}`, { code: 'unreachable' })
-    }
-    const text = await response.text().catch(() => '')
-    let data = null
-    try { data = text ? JSON.parse(text) : null } catch { data = null }
-    if (!response.ok) {
-      throw new ApiError(502, `The AI service returned ${response.status}.`, { code: 'upstream' })
-    }
-    const content = data?.choices?.[0]?.message?.content
-    let generated = null
-    try { generated = typeof content === 'string' ? JSON.parse(content) : null } catch { generated = null }
-    if (!generated || typeof generated !== 'object') {
-      throw new ApiError(502, 'The AI service did not return a valid project.', { code: 'invalid_generation' })
-    }
-
-    const { value, errors } = validateVideoProject({ ...generated, aspectRatio, durationSeconds })
-    if (errors.length) {
-      throw new ApiError(502, errors.join(' '), { code: 'invalid_generation' })
-    }
+    const value = await generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds)
 
     const id = await insertProject(ctx, user, value)
+
     await audit(ctx.env, {
       userId: user.id, action: 'video_project.generate', detail: value.title, ip: clientIp(ctx.request),
     })
+
     const project = await loadProject(ctx.env, id, user.id)
     return json({ project }, 201)
   })
@@ -351,13 +298,7 @@ Rules: scenes must fit within durationSeconds, not overlap, and end after start.
     const aspectRatio = ['9:16', '1:1', '16:9'].includes(body.aspectRatio) ? body.aspectRatio : '9:16'
     const durationSeconds = Number.isFinite(body.durationSeconds) ? Math.round(body.durationSeconds) : 30
 
-    if (!ctx.env.OPENAI_API_KEY) {
-      throw new ApiError(503, 'AI generation is not set up on this deployment. The operator needs to set OPENAI_API_KEY.', {
-        code: 'not_configured', missing: ['OPENAI_API_KEY'],
-      })
-    }
-
-    await enforceRateLimit(ctx.env, `video-project:pipeline:${user.id}`, 10, 600, 'You have generated too many projects recently. Try again later.')
+    await enforceRateLimit(ctx.env, `video-project:generate:${user.id}`, 10, 600, 'You have generated too many video projects recently. Try again later.')
 
     const value = await generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds)
 
@@ -378,7 +319,7 @@ Rules: scenes must fit within durationSeconds, not overlap, and end after start.
     const aspectRatio = ['9:16', '1:1', '16:9'].includes(body.aspectRatio) ? body.aspectRatio : '9:16'
     const durationSeconds = Number.isFinite(body.durationSeconds) ? Math.round(body.durationSeconds) : 30
 
-    await enforceRateLimit(ctx.env, `video-project:storyboard:${user.id}`, 10, 600, 'You have generated too many storyboards recently. Try again later.')
+    await enforceRateLimit(ctx.env, `video-project:generate:${user.id}`, 10, 600, 'You have generated too many video projects recently. Try again later.')
 
     const value = await generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds)
     return json({ project: value })
@@ -530,6 +471,13 @@ Rules: scenes must fit within durationSeconds, not overlap, and end after start.
 
     const project = await persistProject(ctx, user, ctx.params.id, value)
     return json({ project })
+  })
+
+  router.get('/api/video-projects/:id/openreel', async (ctx) => {
+    const user = await requireUser(ctx)
+    const project = await loadProject(ctx.env, ctx.params.id, user.id)
+    if (!project) throw new ApiError(404, 'That video project does not exist.')
+    return json({ openreel: toOpenReelProject(project) })
   })
 
   router.get('/api/video-projects/:id/versions', async (ctx) => {

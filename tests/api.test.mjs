@@ -4413,12 +4413,82 @@ await test('video project: attach media is owner scoped', async () => {
 })
 
 
+await test('video project: list returns full project data after attaching Pixabay media', async () => {
+  const user = await register('VP List Attach User', 'vp-list-attach@example.test', { ip: 'ip-vp-list-attach' })
+  const create = await call('POST', '/api/video-projects', {
+    cookie: user.cookie, ip: 'ip-vp-list-attach',
+    body: {
+      title: 'List attach project',
+      aspectRatio: '16:9',
+      durationSeconds: 10,
+      script: 'List attach script.',
+      scenes: [{ sceneId: 's1', startSeconds: 0, endSeconds: 5 }],
+    },
+  })
+  assert.equal(create.status, 201, create.text)
+  const projectId = create.data.project.projectId
+
+  const media = {
+    mediaId: 'pixabay_list',
+    source: 'pixabay',
+    url: 'https://example.com/list.mp4',
+    name: 'List clip',
+    attribution: 'Pixabay',
+    license: 'Pixabay License',
+  }
+  const attached = await call('POST', `/api/video-projects/${encodeURIComponent(projectId)}/scenes/s1/media`, {
+    cookie: user.cookie, ip: 'ip-vp-list-attach', body: { media },
+  })
+  assert.equal(attached.status, 200, attached.text)
+
+  const list = await call('GET', '/api/video-projects', { cookie: user.cookie, ip: 'ip-vp-list-attach' })
+  assert.equal(list.status, 200, list.text)
+  const listed = (list.data.projects || []).find((project) => project.projectId === projectId)
+  assert.ok(listed, list.text)
+  assert.equal(listed.script, 'List attach script.')
+  assert.equal(listed.scenes.length, 1)
+  assert.equal(listed.scenes[0].sceneId, 's1')
+  assert.equal(listed.scenes[0].mediaId, 'pixabay_list')
+  assert.equal(listed.media.length, 1)
+  assert.equal(listed.media[0].mediaId, 'pixabay_list')
+})
+
+
 await test('video project storyboard: not configured without OPENAI_API_KEY', async () => {
   const user = await register('VP Storyboard User', 'vp-storyboard@example.test', { ip: 'ip-vp-storyboard' })
   const noKeyEnv = { ...env, OPENAI_API_KEY: undefined }
   const res = await call('POST', '/api/video-projects/storyboard', { cookie: user.cookie, ip: 'ip-vp-storyboard', withEnv: noKeyEnv, body: { idea: 'a launch teaser' } })
   assert.equal(res.status, 503, res.text)
   assert.equal(res.data.code, 'not_configured')
+})
+
+
+await test('video project pipeline: generates and saves a project from a mocked AI provider', async () => {
+  const user = await register('VP Pipeline Success User', 'vp-pipeline-success@example.test', { ip: 'ip-vp-pipeline-success' })
+  const project = {
+    title: 'Pipeline teaser',
+    objective: 'Introduce the product',
+    audience: 'Founders',
+    script: 'Hook. Body. CTA.',
+    scenes: [{ sceneId: 's1', startSeconds: 0, endSeconds: 5, caption: 'Meet Sable' }],
+  }
+  stubReply('api.openai.com', {
+    body: { choices: [{ message: { content: JSON.stringify(project) } }] },
+  })
+  const res = await call('POST', '/api/video-projects/pipeline', {
+    cookie: user.cookie,
+    ip: 'ip-vp-pipeline-success',
+    withEnv: { ...env, OPENAI_API_KEY: 'test-openai-key' },
+    body: { idea: 'a launch teaser', aspectRatio: '16:9', durationSeconds: 10 },
+  })
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.data.project.title, 'Pipeline teaser')
+  assert.equal(res.data.project.aspectRatio, '16:9')
+  assert.equal(res.data.project.durationSeconds, 10)
+  assert.equal(res.data.project.scenes.length, 1)
+  assert.equal(res.data.project.scenes[0].sceneId, 's1')
+  assert.equal(res.data.project.media.length, 0)
+  clearStubs()
 })
 
 
