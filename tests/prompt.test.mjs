@@ -2,6 +2,7 @@
 // Run with: node tests/prompt.test.mjs   (lib/ai.js is copied to a .mjs file by the runner)
 import assert from 'node:assert/strict'
 import { buildMediaParts, buildProviderMessages, buildSystemPrompt, formatReferenceBlock, providerTextLength, REFERENCE_INTRO } from '../lib/ai.js'
+import { INSTRUCTION_SKILLS, instructionSkillsFor, instructionSkillPromptBlock } from '../lib/instruction-skills.js'
 
 const exact = 'Ship the beta on 14 March. Budget cap: £2,400 — do NOT exceed it. Code name: "Quiet Harbor".'
 const stamp = Date.UTC(2026, 2, 1, 9, 30, 0)
@@ -113,3 +114,17 @@ console.log('prompt tests passed:', {
   multipleReferences: 2,
   mediaParts: mediaParts.length,
 })
+
+// Instruction skills add written guidance and plain limits, never tools.
+const instructionSkills = instructionSkillsFor(['cinematic-scroll', 'filament'])
+assert.equal(instructionSkills.length, 2, 'only enabled instruction skills are selected')
+assert.deepEqual(instructionSkills.map((skill) => skill.id), ['filament', 'cinematic-scroll'], 'catalog order is kept')
+const withGuide = buildSystemPrompt({ surface: 'chat', preferences: null, project: null, instructionSkills, now: new Date(stamp) })
+assert.ok(withGuide.includes('Instruction skills do not give you tools'), 'prompt says instruction skills are not tools')
+assert.ok(withGuide.includes('cinematic-scroll') && withGuide.includes('filament'), 'enabled instruction skills are listed')
+assert.ok(withGuide.includes('What the person must supply'), 'prompt names what the person must supply')
+assert.ok(withGuide.includes('Never say a video, game, render, image, website or post was made'), 'prompt forbids pretending')
+assert.ok(!withGuide.includes('gamefactory'), 'disabled instruction skills are not mentioned')
+assert.ok(INSTRUCTION_SKILLS.every((skill) => skill.description.length > 80 && skill.requires.length > 40), 'every instruction skill has a description and requirements')
+assert.ok(instructionSkillPromptBlock(instructionSkills[0]).includes('Guide excerpt:'), 'guide text is included when present')
+console.log('instruction skill prompt checks passed:', instructionSkills.length)

@@ -12,6 +12,7 @@ import {
   mapSkillCallRow, normalizeSkillIds, parseSkillArguments, publicSkillCall, runSkill, saveConversationSkills,
   skillById, toolDefinitions, toolResultContent, usableSkills,
 } from '../lib/skills.js'
+import { instructionSkillsFor } from '../lib/instruction-skills.js'
 
 const SURFACES = new Set(['buffy', 'chat', 'code'])
 const ASSISTANT_NAMES = { buffy: 'Buffy', chat: 'Sable Chat', code: 'Sable Code' }
@@ -739,10 +740,14 @@ export function registerChatRoutes(router) {
     // connected right now become tools. With none, the request has no tools at
     // all and the prompt keeps its original "no tools" wording.
     const usable = await usableSkills(env, user.id, enabledSkills)
+    const instructionSkills = instructionSkillsFor(enabledSkills)
     const tools = toolDefinitions(usable)
     const enabledSet = new Set(enabledSkills)
 
-    const system = buildSystemPrompt({ surface: conversation.surface, preferences: prefs, project, skills: usable.map(({ skill }) => skill) })
+    const system = buildSystemPrompt({
+      surface: conversation.surface, preferences: prefs, project,
+      skills: usable.map(({ skill }) => skill), instructionSkills,
+    })
     // Text files and the server-extracted text of Office files travel as plain
     // text blocks, so every model can read them; images and PDFs stay native parts.
     const attachmentBlocks = attachments
