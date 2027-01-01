@@ -342,6 +342,78 @@ await test('pickRecorderMime / drawCaption without a DOM stay safe', () => {
   assert.equal(calls.fillText.join(' '), 'Fresh out of the oven')
 })
 
+await test('pickRecorderMime prefers MP4 when the browser can record it, then WebM', () => {
+  const original = globalThis.MediaRecorder
+  try {
+    globalThis.MediaRecorder = { isTypeSupported: (type) => ['video/mp4', 'video/webm;codecs=vp9,opus'].includes(type) }
+    assert.equal(editor.pickRecorderMime(), 'video/mp4')
+    globalThis.MediaRecorder = { isTypeSupported: (type) => type === 'video/mp4;codecs=avc1.42E01E,mp4a.40.2' || type.startsWith('video/webm') }
+    assert.equal(editor.pickRecorderMime(), 'video/mp4;codecs=avc1.42E01E,mp4a.40.2')
+    globalThis.MediaRecorder = { isTypeSupported: (type) => type === 'video/webm' }
+    assert.equal(editor.pickRecorderMime(), 'video/webm')
+    globalThis.MediaRecorder = { isTypeSupported: () => false }
+    assert.equal(editor.pickRecorderMime(), '')
+  } finally {
+    if (original === undefined) delete globalThis.MediaRecorder
+    else globalThis.MediaRecorder = original
+  }
+})
+
+await test('pickMp4VideoConfig / pickMp4AudioConfig probe WebCodecs support honestly', async () => {
+  const originalVideo = globalThis.VideoEncoder
+  const originalAudio = globalThis.AudioEncoder
+  try {
+    delete globalThis.VideoEncoder
+    delete globalThis.AudioEncoder
+    assert.equal(await editor.pickMp4VideoConfig({ width: 1280, height: 720 }), null)
+    assert.equal(await editor.pickMp4AudioConfig(48_000, 2), null)
+    assert.match(editor.exportUnsupportedMessage(), /cannot export/)
+
+    const fakeVideo = (isConfigSupported) => Object.assign(function VideoEncoder() {}, { isConfigSupported })
+    const fakeAudio = (isConfigSupported) => Object.assign(function AudioEncoder() {}, { isConfigSupported })
+    globalThis.VideoEncoder = fakeVideo(async (config) => ({ supported: config.codec === 'avc1.640028' }))
+    const video = await editor.pickMp4VideoConfig({ width: 1280, height: 720 })
+    assert.equal(video.codec, 'avc1.640028')
+    assert.equal(video.width, 1280)
+    assert.equal(video.framerate, 30)
+    assert.deepEqual(video.avc, { format: 'avc' })
+    globalThis.VideoEncoder = fakeVideo(async () => ({ supported: false }))
+    assert.equal(await editor.pickMp4VideoConfig({ width: 1280, height: 720 }), null)
+    assert.equal(editor.exportUnsupportedMessage(), '', 'WebCodecs alone is enough to allow export')
+
+    globalThis.AudioEncoder = fakeAudio(async (config) => ({ supported: config.codec === 'mp4a.40.2' }))
+    assert.deepEqual(await editor.pickMp4AudioConfig(48_000, 2), { codec: 'mp4a.40.2', sampleRate: 48_000, numberOfChannels: 2, bitrate: 128_000 })
+    globalThis.AudioEncoder = fakeAudio(async () => ({ supported: false }))
+    assert.equal(await editor.pickMp4AudioConfig(48_000, 2), null)
+  } finally {
+    if (originalVideo === undefined) delete globalThis.VideoEncoder
+    else globalThis.VideoEncoder = originalVideo
+    if (originalAudio === undefined) delete globalThis.AudioEncoder
+    else globalThis.AudioEncoder = originalAudio
+  }
+})
+
+await test('vendored mp4-muxer writes an MP4 container with video and audio tracks', async () => {
+  const { Muxer, ArrayBufferTarget } = await import('../public/js/vendor/mp4-muxer.mjs')
+  const target = new ArrayBufferTarget()
+  const muxer = new Muxer({
+    target,
+    video: { codec: 'avc', width: 640, height: 360 },
+    audio: { codec: 'aac', numberOfChannels: 2, sampleRate: 48_000 },
+    fastStart: 'in-memory',
+    firstTimestampBehavior: 'offset',
+  })
+  const avcC = new Uint8Array([1, 0x42, 0x00, 0x1f, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x42, 0x00, 0x1f, 0x01, 0x00, 0x04, 0x68, 0xce, 0x3c, 0x80])
+  muxer.addVideoChunkRaw(new Uint8Array([0, 0, 0, 1, 0x65]), 'key', 0, 33_333, { decoderConfig: { codec: 'avc1.42001f', description: avcC } })
+  muxer.addVideoChunkRaw(new Uint8Array([0, 0, 0, 1, 0x41]), 'delta', 33_333, 33_333)
+  muxer.addAudioChunkRaw(new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c]), 'key', 0, 21_333, { decoderConfig: { codec: 'mp4a.40.2', description: new Uint8Array([0x11, 0x90]) } })
+  muxer.finalize()
+  const bytes = new Uint8Array(target.buffer)
+  assert.ok(Buffer.from(bytes.subarray(0, 64)).toString('latin1').includes('ftyp'), 'MP4 starts with an ftyp box')
+  assert.ok(Buffer.from(bytes).includes(Buffer.from('moov')), 'MP4 has a moov box')
+  assert.ok(bytes.length > 100)
+})
+
 /* --------------------------- Timeline / project model ---------------------- */
 
 const clipsOf = (...specs) => specs.map((spec, index) => ({
@@ -589,6 +661,96 @@ await test('drawTransition: crossfade, dip to black, wipe and cut composite two 
   editor.drawFrame(frame, a.video, { aspect: 'original', filter: 'none', caption: '', captionPosition: 'bottom' }, size)
   assert.deepEqual(frame.calls.filter((call) => call[0] === 'fillRect').length, 1)
   assert.deepEqual(draws(frame), [['drawImage', 'A', 1, 'none']])
+})
+
+await test('exportTimeline renders one clip to an MP4 blob through WebCodecs and mp4-muxer', async () => {
+  const saved = {}
+  const names = ['window', 'document', 'VideoEncoder', 'AudioEncoder', 'VideoFrame', 'AudioData', 'EncodedVideoChunk', 'EncodedAudioChunk']
+  for (const name of names) saved[name] = { present: Object.hasOwn(globalThis, name), value: globalThis[name] }
+  class FakeChunk {
+    constructor({ type, timestamp, duration, data }) { Object.assign(this, { type, timestamp, duration, data }) }
+    get byteLength() { return this.data.byteLength }
+    copyTo(target) { target.set(this.data) }
+  }
+  class FakeVideoFrame { constructor(source, init = {}) { this.source = source; this.timestamp = init.timestamp; this.duration = init.duration } close() {} }
+  class FakeAudioData { constructor(init) { Object.assign(this, init) } close() {} }
+  class FakeAudioBuffer {
+    constructor() { this.numberOfChannels = 2; this.sampleRate = 48_000; this.length = 2048 }
+    getChannelData() { return new Float32Array(this.length) }
+  }
+  try {
+    globalThis.EncodedVideoChunk = FakeChunk
+    globalThis.EncodedAudioChunk = FakeChunk
+    globalThis.VideoFrame = FakeVideoFrame
+    globalThis.AudioData = FakeAudioData
+    globalThis.window = { OfflineAudioContext: class {
+      constructor(channels, length, sampleRate) { this.destination = {}; this.length = length; this.sampleRate = sampleRate }
+      createBufferSource() { return { buffer: null, playbackRate: { value: 1 }, connect() {}, start() {}, stop() {} } }
+      decodeAudioData(data, ok) { const buffer = new FakeAudioBuffer(); if (ok) ok(buffer); return Promise.resolve(buffer) }
+      async startRendering() { return new FakeAudioBuffer() }
+    } }
+    const video = () => ({
+      preload: '', playsInline: false, src: '', style: {}, readyState: 1, videoWidth: 640, videoHeight: 360,
+      duration: 0.5, currentTime: 0, playbackRate: 1,
+      pause() {}, play() { return Promise.resolve() }, addEventListener() {}, removeEventListener() {},
+      removeAttribute() {}, load() {}, remove() {},
+    })
+    const canvas = () => ({
+      width: 0, height: 0,
+      getContext() {
+        return {
+          fillStyle: '', globalAlpha: 1, filter: 'none', font: '', textAlign: '', textBaseline: '',
+          save() {}, restore() {}, fillRect() {}, drawImage() {}, beginPath() {}, rect() {}, clip() {},
+          measureText(text) { return { width: String(text).length * 10 } }, fillText() {}, fill() {}, roundRect() {},
+        }
+      },
+    })
+    globalThis.document = {
+      createElement(tag) { return tag === 'video' ? video() : tag === 'canvas' ? canvas() : {} },
+      body: { appendChild() {} },
+    }
+    globalThis.VideoEncoder = class FakeVideoEncoder {
+      static async isConfigSupported(config) { return { supported: /^avc1\./.test(config.codec) } }
+      constructor({ output }) { this.output = output; this.encodeQueueSize = 0; this.count = 0 }
+      configure() {}
+      encode(frame, options = {}) {
+        this.count += 1
+        const keyFrame = Boolean(options.keyFrame)
+        const chunk = new FakeChunk({ type: keyFrame ? 'key' : 'delta', timestamp: frame.timestamp, duration: frame.duration, data: new Uint8Array([0, 0, 0, 1, keyFrame ? 0x65 : 0x41]) })
+        const meta = this.count === 1
+          ? { decoderConfig: { codec: 'avc1.42001f', description: new Uint8Array([1, 0x42, 0x00, 0x1f, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x42, 0x00, 0x1f, 0x01, 0x00, 0x04, 0x68, 0xce, 0x3c, 0x80]) } }
+          : undefined
+        this.output(chunk, meta)
+      }
+      async flush() {}
+      close() {}
+    }
+    globalThis.AudioEncoder = class FakeAudioEncoder {
+      static async isConfigSupported(config) { return { supported: config.codec === 'mp4a.40.2' } }
+      constructor({ output }) { this.output = output; this.encodeQueueSize = 0 }
+      configure() {}
+      encode(audioData) {
+        const chunk = new FakeChunk({ type: 'key', timestamp: audioData.timestamp, duration: 21_333, data: new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c]) })
+        this.output(chunk, { decoderConfig: { codec: 'mp4a.40.2', description: new Uint8Array([0x11, 0x90]), sampleRate: audioData.sampleRate, numberOfChannels: audioData.numberOfChannels } })
+      }
+      async flush() {}
+      close() {}
+    }
+    const result = await editor.exportTimeline({ clips: [{ id: 'c1', src: '/clip.mp4', name: 'clip', durationMs: 500 }] }, {
+      readAudio: async () => new ArrayBuffer(8),
+    })
+    assert.equal(result.extension, 'mp4')
+    assert.equal(result.mime, 'video/mp4')
+    assert.equal(result.durationMs, 500)
+    assert.ok(result.blob.size > 100)
+    const bytes = new Uint8Array(await result.blob.arrayBuffer())
+    assert.ok(Buffer.from(bytes.subarray(0, 64)).toString('latin1').includes('ftyp'), 'the export is an MP4 container')
+  } finally {
+    for (const name of names) {
+      if (saved[name].present) globalThis[name] = saved[name].value
+      else delete globalThis[name]
+    }
+  }
 })
 
 await test('exportTimeline refuses plainly without MediaRecorder, an empty project or an over-long timeline', async () => {

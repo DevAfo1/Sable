@@ -1,19 +1,31 @@
-// Minimal page for canonical Sable video projects.
+// Minimal page for canonical Sable video projects: list, create, edit, export.
 import { api } from '../api.js'
 import { h, icon, toast } from '../ui.js'
 import { workspaceShell } from '../shell.js'
+
+const ASPECTS = ['9:16', '1:1', '16:9']
+
+function resolutionFor(aspect) {
+  if (aspect === '9:16') return { width: 1080, height: 1920 }
+  if (aspect === '1:1') return { width: 1080, height: 1080 }
+  return { width: 1920, height: 1080 }
+}
+
+function aspectSelect(value) {
+  const select = h('select', { class: 'input', 'aria-label': 'Aspect ratio' },
+    ...ASPECTS.map((aspect) => h('option', { value: aspect }, aspect)),
+  )
+  select.value = ASPECTS.includes(value) ? value : '9:16'
+  return select
+}
 
 export function videoProjectsPage() {
   const error = h('div', { class: 'form-error', role: 'alert', hidden: true })
   const list = h('div', { class: 'video-project-list' })
 
   const title = h('input', { class: 'input', placeholder: 'Project title' })
-  const aspectRatio = h('select', { class: 'input' },
-    h('option', { value: '9:16' }, '9:16'),
-    h('option', { value: '1:1' }, '1:1'),
-    h('option', { value: '16:9' }, '16:9'),
-  )
-  const durationSeconds = h('input', { class: 'input', type: 'number', min: '1', max: '3600', value: '30' })
+  const aspectRatio = aspectSelect('9:16')
+  const durationSeconds = h('input', { class: 'input', type: 'number', min: '1', max: '3600', value: '30', 'aria-label': 'Duration (seconds)' })
   const script = h('textarea', { class: 'input', rows: '3', placeholder: 'Script or brief' })
   const createButton = h('button', { class: 'btn btn-primary', type: 'button' }, 'Create project', icon('plus', 16))
 
@@ -32,99 +44,35 @@ export function videoProjectsPage() {
     }
   }
 
-  function addSceneRow(scene = {}) {
-    return {
-      sceneId: h('input', { class: 'input', value: scene.sceneId || '' }),
-      startSeconds: h('input', { class: 'input', type: 'number', value: String(scene.startSeconds ?? 0) }),
-      endSeconds: h('input', { class: 'input', type: 'number', value: String(scene.endSeconds ?? 1) }),
-      mediaId: h('input', { class: 'input', value: scene.mediaId || '' }),
-      caption: h('input', { class: 'input', value: scene.caption || '' }),
-    }
-  }
-
-  function addMediaRow(item = {}) {
-    return {
-      mediaId: h('input', { class: 'input', value: item.mediaId || '' }),
-      source: h('input', { class: 'input', value: item.source || 'pixabay' }),
-      url: h('input', { class: 'input', value: item.url || '' }),
-      name: h('input', { class: 'input', value: item.name || '' }),
-      attribution: h('input', { class: 'input', value: item.attribution || '' }),
-      license: h('input', { class: 'input', value: item.license || '' }),
-    }
-  }
-
   function renderProject(project) {
-    const titleInput = h('input', { class: 'input', value: project.title })
-    const statusSelect = h('select', { class: 'input' },
-      h('option', { value: 'draft' }, 'Draft'),
-      h('option', { value: 'ready' }, 'Ready'),
-      h('option', { value: 'archived' }, 'Archived'),
-    )
-    statusSelect.value = project.status || 'draft'
-    const scriptInput = h('textarea', { class: 'input', rows: '3' }, project.script || '')
-    const durationInput = h('input', { class: 'input', type: 'number', min: '1', max: '3600', value: String(project.durationSeconds || 30) })
-    const scenesBox = h('div', { class: 'video-scenes' })
-    const mediaBox = h('div', { class: 'video-media' })
-    const sceneRows = (project.scenes || []).map(addSceneRow)
-    const mediaRows = (project.media || []).map(addMediaRow)
+    const projectTitle = h('input', { class: 'input', value: project.title || '', placeholder: 'Project title' })
+    const projectAspect = aspectSelect(project.aspectRatio)
+    const projectDuration = h('input', {
+      class: 'input', type: 'number', min: '1', max: '3600',
+      value: String(project.durationSeconds || 30), 'aria-label': 'Duration (seconds)',
+    })
+    const projectScript = h('textarea', { class: 'input', rows: '3', placeholder: 'Script or brief' }, project.script || '')
     const saveButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Save')
     const exportButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Export OpenReel')
-    const deleteButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Delete')
-    const versionsButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Versions')
-    const versionsBox = h('div', { class: 'video-versions', hidden: true })
-    const addSceneButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Add scene')
-    const addMediaButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Add media')
-
-    function renderScenes() {
-      scenesBox.replaceChildren(...sceneRows.map((row) =>
-        h('div', { style: { display: 'grid', gap: '4px', marginBottom: '8px' } },
-          row.sceneId, row.startSeconds, row.endSeconds, row.mediaId, row.caption,
-        ),
-      ), addSceneButton)
-    }
-    function renderMedia() {
-      mediaBox.replaceChildren(...mediaRows.map((row) =>
-        h('div', { style: { display: 'grid', gap: '4px', marginBottom: '8px' } },
-          row.mediaId, row.source, row.url, row.name, row.attribution, row.license,
-        ),
-      ), addMediaButton)
-    }
-    renderScenes()
-    renderMedia()
-
-    addSceneButton.addEventListener('click', () => {
-      sceneRows.push(addSceneRow())
-      renderScenes()
-    })
-    addMediaButton.addEventListener('click', () => {
-      mediaRows.push(addMediaRow())
-      renderMedia()
-    })
 
     saveButton.addEventListener('click', async () => {
+      const nextTitle = projectTitle.value.trim()
+      if (!nextTitle) {
+        toast('Write a project title.', 'error')
+        return
+      }
+      const nextAspect = projectAspect.value
+      const size = resolutionFor(nextAspect)
       try {
         await api(`/api/video-projects/${encodeURIComponent(project.projectId)}`, {
           method: 'PATCH',
           body: {
-            title: titleInput.value.trim() || project.title,
-            status: statusSelect.value,
-            script: scriptInput.value,
-            durationSeconds: Number(durationInput.value) || project.durationSeconds,
-            scenes: sceneRows.map((row) => ({
-              sceneId: row.sceneId.value.trim(),
-              startSeconds: Number(row.startSeconds.value) || 0,
-              endSeconds: Number(row.endSeconds.value) || 1,
-              mediaId: row.mediaId.value.trim(),
-              caption: row.caption.value.trim(),
-            })),
-            media: mediaRows.map((row) => ({
-              mediaId: row.mediaId.value.trim(),
-              source: row.source.value.trim() || 'pixabay',
-              url: row.url.value.trim(),
-              name: row.name.value.trim(),
-              attribution: row.attribution.value.trim(),
-              license: row.license.value.trim(),
-            })),
+            title: nextTitle,
+            aspectRatio: nextAspect,
+            width: size.width,
+            height: size.height,
+            durationSeconds: Number(projectDuration.value) || project.durationSeconds,
+            script: projectScript.value,
           },
         })
         toast('Project saved.', 'success')
@@ -150,68 +98,17 @@ export function videoProjectsPage() {
       }
     })
 
-    deleteButton.addEventListener('click', async () => {
-      if (!window.confirm('Delete this video project?')) return
-      try {
-        await api(`/api/video-projects/${encodeURIComponent(project.projectId)}`, { method: 'DELETE' })
-        toast('Project deleted.', 'success')
-        await load()
-      } catch (failure) {
-        toast(failure?.message || 'Could not delete project.', 'error')
-      }
-    })
-
-    versionsButton.addEventListener('click', async () => {
-      versionsBox.hidden = !versionsBox.hidden
-      if (versionsBox.hidden) return
-      versionsBox.replaceChildren(h('p', { class: 'hint' }, 'Loading versions…'))
-      try {
-        const data = await api(`/api/video-projects/${encodeURIComponent(project.projectId)}/versions`)
-        const versions = data.versions || []
-        if (!versions.length) {
-          versionsBox.replaceChildren(h('p', { class: 'hint' }, 'No saved versions.'))
-          return
-        }
-        versionsBox.replaceChildren(...versions.map((version) => {
-          const restoreButton = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Restore')
-          restoreButton.addEventListener('click', async () => {
-            if (!window.confirm('Replace this project with the selected version?')) return
-            try {
-              await api(`/api/video-projects/${encodeURIComponent(project.projectId)}/versions/${encodeURIComponent(version.versionId)}/restore`, { method: 'POST' })
-              toast('Project restored.', 'success')
-              await load()
-            } catch (failure) {
-              toast(failure?.message || 'Could not restore version.', 'error')
-            }
-          })
-          return h('div', { class: 'hint', style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '4px' } },
-            h('span', null, version.name || version.versionId),
-            restoreButton,
-          )
-        }))
-      } catch (failure) {
-        versionsBox.replaceChildren(h('p', { class: 'form-error' }, failure?.message || 'Could not load versions.'))
-      }
-    })
-
-    return h('div', { class: 'card', style: { marginBottom: '12px', padding: '12px' } },
+    return h('div', { class: 'card video-project-item', style: { marginBottom: '12px', padding: '12px' } },
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' } },
-        titleInput,
-        statusSelect,
+        projectTitle,
+        projectAspect,
+        projectDuration,
       ),
-      h('div', { class: 'field' }, h('label', null, 'Script'), scriptInput),
-      h('div', { class: 'field' }, h('label', null, 'Duration (seconds)'), durationInput),
-      h('h3', null, 'Scenes'),
-      scenesBox,
-      h('h3', null, 'Media'),
-      mediaBox,
+      h('div', { class: 'field' }, h('label', null, 'Script'), projectScript),
       h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
         saveButton,
         exportButton,
-        deleteButton,
-        versionsButton,
       ),
-      versionsBox,
     )
   }
 
@@ -245,7 +142,7 @@ export function videoProjectsPage() {
   const body = h('div', { class: 'page' },
     h('div', { class: 'page-inner' },
       h('h1', null, 'Video projects'),
-      h('p', { class: 'page-sub' }, 'Create, edit, and export canonical Sable video projects.'),
+      h('p', { class: 'page-sub' }, 'List, create, edit, and export video projects.'),
       error,
       h('div', { class: 'card', style: { padding: '12px', marginBottom: '16px' } },
         h('div', { class: 'field' }, h('label', null, 'Title'), title),

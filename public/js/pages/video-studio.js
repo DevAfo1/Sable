@@ -29,15 +29,18 @@ export function videoStudioPage() {
         body: { idea: text, aspectRatio: aspectRatio.value, durationSeconds: Number(durationSeconds.value) || 30 },
       })
       draft = data.project
+      const mediaById = new Map((draft.media || []).map((item) => [item.mediaId, item]))
       preview.replaceChildren(
         h('h2', null, draft.title || 'Storyboard'),
         h('p', { class: 'hint' }, draft.script || ''),
-        h('div', null, ...(draft.scenes || []).map((scene) =>
-          h('div', { class: 'card', style: { padding: '8px', marginBottom: '8px' } },
+        h('div', null, ...(draft.scenes || []).map((scene) => {
+          const clip = mediaById.get(scene.mediaId)
+          return h('div', { class: 'card', style: { padding: '8px', marginBottom: '8px' } },
             h('strong', null, `${scene.sceneId}: ${scene.startSeconds}s–${scene.endSeconds}s`),
             h('div', { class: 'hint' }, scene.caption || ''),
-          ),
-        )),
+            clip ? h('div', { class: 'hint' }, `Footage: ${clip.name} — ${clip.attribution || 'Pixabay'} (${clip.license || 'Pixabay License'})`) : null,
+          )
+        })),
       )
       preview.hidden = false
       createButton.disabled = false

@@ -4492,6 +4492,92 @@ await test('video project pipeline: generates and saves a project from a mocked 
 })
 
 
+await test('video project pipeline: searches Pixabay and attaches attributed footage to generated scenes', async () => {
+  const user = await register('VP Pipeline Pixabay User', 'vp-pipeline-pixabay@example.test', { ip: 'ip-vp-pipeline-pixabay' })
+  const project = {
+    title: 'Ocean teaser',
+    objective: 'Show the sea',
+    audience: 'Travelers',
+    script: 'Waves. Sunset.',
+    scenes: [
+      { sceneId: 's1', startSeconds: 0, endSeconds: 5, caption: 'Waves on the shore', mediaQuery: 'ocean waves' },
+      { sceneId: 's2', startSeconds: 5, endSeconds: 10, caption: 'Sunset over water', mediaQuery: 'ocean sunset' },
+    ],
+  }
+  stubReply('api.openai.com', {
+    body: { choices: [{ message: { content: JSON.stringify(project) } }] },
+  })
+  stubReply('pixabay.com/api/videos/', ({ url }) => {
+    if (String(url).includes('q=ocean+waves') || String(url).includes('q=ocean%20waves')) {
+      return { body: { hits: [
+        { id: 201, tags: 'waves,shore', user: 'No Orientation User', duration: 12, videos: { medium: { url: 'https://example.com/waves-small.mp4', width: 720, height: 1280 } } },
+        { id: 101, tags: 'waves,ocean', user: 'Surf Photographer', duration: 12, videos: { medium: { url: 'https://example.com/waves.mp4', width: 1280, height: 720 } } },
+      ] } }
+    }
+    return { body: { hits: [
+      { id: 102, tags: 'sunset,sea', user: 'Sky Lens', duration: 8, videos: { medium: { url: 'https://example.com/sunset.mp4', width: 1280, height: 720 } } },
+    ] } }
+  })
+  const res = await call('POST', '/api/video-projects/pipeline', {
+    cookie: user.cookie,
+    ip: 'ip-vp-pipeline-pixabay',
+    withEnv: { ...env, OPENAI_API_KEY: 'test-openai-key', PIXABAY_API_KEY: 'test-pixabay-key' },
+    body: { idea: 'an ocean teaser', aspectRatio: '16:9', durationSeconds: 10 },
+  })
+  clearStubs()
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.data.project.media.length, 2)
+  const waves = res.data.project.media.find((item) => item.mediaId === 'pixabay_101')
+  assert.ok(waves, res.text)
+  assert.equal(waves.source, 'pixabay')
+  assert.equal(waves.url, 'https://example.com/waves.mp4')
+  assert.equal(waves.attribution, 'Surf Photographer')
+  assert.equal(waves.license, 'Pixabay License')
+  const sunset = res.data.project.media.find((item) => item.mediaId === 'pixabay_102')
+  assert.ok(sunset, res.text)
+  assert.equal(sunset.attribution, 'Sky Lens')
+  assert.equal(res.data.project.scenes[0].mediaId, 'pixabay_101')
+  assert.equal(res.data.project.scenes[1].mediaId, 'pixabay_102')
+})
+
+await test('video project pipeline: uses the caption as a Pixabay query and keeps the project when Pixabay fails', async () => {
+  const user = await register('VP Pipeline Pixabay Fallback', 'vp-pipeline-pixabay-fallback@example.test', { ip: 'ip-vp-pipeline-pixabay-fallback' })
+  const project = {
+    title: 'City teaser',
+    objective: 'Show the city',
+    audience: 'Travelers',
+    script: 'Streets. Skyline.',
+    scenes: [
+      { sceneId: 's1', startSeconds: 0, endSeconds: 5, caption: 'Busy city street' },
+      { sceneId: 's2', startSeconds: 5, endSeconds: 10, caption: null, mediaQuery: 'city skyline' },
+    ],
+  }
+  stubReply('api.openai.com', {
+    body: { choices: [{ message: { content: JSON.stringify(project) } }] },
+  })
+  stubReply('pixabay.com/api/videos/', ({ url }) => {
+    if (String(url).includes('city+skyline') || String(url).includes('city%20skyline')) {
+      return { status: 500, body: { error: 'upstream' } }
+    }
+    return { body: { hits: [
+      { id: 301, tags: 'street,city', user: 'Street Lens', duration: 10, videos: { medium: { url: 'https://example.com/street.mp4', width: 720, height: 1280 } } },
+    ] } }
+  })
+  const res = await call('POST', '/api/video-projects/pipeline', {
+    cookie: user.cookie,
+    ip: 'ip-vp-pipeline-pixabay-fallback',
+    withEnv: { ...env, OPENAI_API_KEY: 'test-openai-key', PIXABAY_API_KEY: 'test-pixabay-key' },
+    body: { idea: 'a city teaser', aspectRatio: '9:16', durationSeconds: 10 },
+  })
+  clearStubs()
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.data.project.media.length, 1)
+  assert.equal(res.data.project.media[0].mediaId, 'pixabay_301')
+  assert.equal(res.data.project.media[0].attribution, 'Street Lens')
+  assert.equal(res.data.project.scenes[0].mediaId, 'pixabay_301')
+  assert.equal(res.data.project.scenes[1].mediaId, '')
+})
+
 await test('video project pipeline: not configured without OPENAI_API_KEY', async () => {
   const user = await register('VP Pipeline User', 'vp-pipeline@example.test', { ip: 'ip-vp-pipeline' })
   const noKeyEnv = { ...env, OPENAI_API_KEY: undefined }
@@ -4501,12 +4587,39 @@ await test('video project pipeline: not configured without OPENAI_API_KEY', asyn
 })
 
 
-await test('video project generate: not configured without OPENAI_API_KEY', async () => {
+await test('video project pipeline: uses the configured provider when OpenAI is not set', async () => {
+  const user = await register('VP Pipeline Groq User', 'vp-pipeline-groq@example.test', { ip: 'ip-vp-pipeline-groq' })
+  const project = {
+    title: 'Groq teaser',
+    objective: 'Introduce the product',
+    audience: 'Founders',
+    script: 'Hook. Body. CTA.',
+    scenes: [{ sceneId: 's1', startSeconds: 0, endSeconds: 5, caption: 'Meet Sable' }],
+  }
+  stubReply('api.groq.com', {
+    body: { choices: [{ message: { content: JSON.stringify(project) } }] },
+  })
+  const res = await call('POST', '/api/video-projects/pipeline', {
+    cookie: user.cookie,
+    ip: 'ip-vp-pipeline-groq',
+    withEnv: { ...env, OPENAI_API_KEY: undefined, GROQ_API_KEY: 'test-groq-key' },
+    body: { idea: 'a launch teaser', aspectRatio: '1:1', durationSeconds: 10 },
+  })
+  clearStubs()
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.data.project.title, 'Groq teaser')
+  assert.equal(res.data.project.aspectRatio, '1:1')
+  const request = upstream.find((entry) => entry.url.includes('api.groq.com'))
+  assert.ok(request, 'the configured provider was called')
+  assert.equal(request.headers.Authorization, 'Bearer test-groq-key')
+})
+
+
+await test('video project generate: removed in favor of pipeline', async () => {
   const user = await register('VP Generate User', 'vp-generate@example.test', { ip: 'ip-vp-generate' })
-  const noKeyEnv = { ...env, OPENAI_API_KEY: undefined }
-  const res = await call('POST', '/api/video-projects/generate', { cookie: user.cookie, ip: 'ip-vp-generate', withEnv: noKeyEnv, body: { idea: 'a launch teaser' } })
-  assert.equal(res.status, 503, res.text)
-  assert.equal(res.data.code, 'not_configured')
+  const res = await call('POST', '/api/video-projects/generate', { cookie: user.cookie, ip: 'ip-vp-generate', body: { idea: 'a launch teaser' } })
+  assert.equal(res.status, 405, res.text)
+  assert.equal(res.data.error, 'Method not allowed for this route.')
 })
 
 

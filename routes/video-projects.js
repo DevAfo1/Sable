@@ -123,6 +123,55 @@ async function insertProject(ctx, user, value) {
 }
 
 
+const PIXABAY_VIDEO_URL = 'https://pixabay.com/api/videos/'
+
+function pixabayVideoFor(hit) {
+  const videos = hit?.videos || {}
+  return videos.medium || videos.large || videos.small || videos.tiny || null
+}
+
+function pixabayScore(hit, video, aspectRatio, sceneDuration) {
+  const width = Number(video?.width) || 0
+  const height = Number(video?.height) || 0
+  let score = 0
+  if (aspectRatio === '9:16' && height >= width) score += 2
+  else if (aspectRatio === '16:9' && width >= height) score += 2
+  else if (aspectRatio === '1:1') score += 1
+  if ((Number(hit?.duration) || 0) >= sceneDuration) score += 1
+  return score
+}
+
+async function searchPixabayFootage(apiKey, query, aspectRatio, sceneDuration) {
+  try {
+    const params = new URLSearchParams({ key: apiKey, q: query, per_page: '5', safesearch: 'true' })
+    const response = await fetch(`${PIXABAY_VIDEO_URL}?${params}`, { signal: AbortSignal.timeout(20_000) })
+    if (!response.ok) return null
+    const text = await response.text().catch(() => '')
+    let data = null
+    try { data = text ? JSON.parse(text) : null } catch { data = null }
+    const hits = (Array.isArray(data?.hits) ? data.hits : [])
+      .map((hit) => ({ hit, video: pixabayVideoFor(hit) }))
+      .filter(({ hit, video }) => hit?.id && video?.url)
+    if (!hits.length) return null
+    hits.sort((a, b) =>
+      pixabayScore(b.hit, b.video, aspectRatio, sceneDuration) -
+      pixabayScore(a.hit, a.video, aspectRatio, sceneDuration),
+    )
+    const { hit, video } = hits[0]
+    return {
+      mediaId: `pixabay_${hit.id}`,
+      source: 'pixabay',
+      url: video.url,
+      name: (hit.tags || '').split(',')[0]?.trim() || `Pixabay video ${hit.id}`,
+      attribution: hit.user || 'Pixabay',
+      license: 'Pixabay License',
+    }
+  } catch {
+    // Keep the project usable even if one Pixabay lookup fails.
+    return null
+  }
+}
+
 async function generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds) {
   const available = listAvailable(ctx.env)
   if (!available.length) {
@@ -141,7 +190,7 @@ Return only valid JSON with this shape:
   "script": "string",
   "scenes": [{"sceneId":"s1","startSeconds":0,"endSeconds":5,"caption":"string","mediaQuery":"short search query"}]
 }
-Rules: scenes must fit within ${durationSeconds} seconds, not overlap, and end after start. mediaQuery should be 2-4 words for Pixabay footage.`
+Rules: scenes must fit within ${durationSeconds} seconds, not overlap, and end after start. Give every scene a mediaQuery: 2-4 words that describe its footage for a Pixabay video search.`
 
   const headers = { 'Content-Type': 'application/json' }
   if (entry.envKey) headers.Authorization = `Bearer ${ctx.env[entry.envKey].trim()}`
@@ -172,46 +221,45 @@ Rules: scenes must fit within ${durationSeconds} seconds, not overlap, and end a
     throw new ApiError(502, 'The AI service did not return a valid project.', { code: 'invalid_generation' })
   }
 
+  const usedSceneIds = new Set()
+  const generatedScenes = (Array.isArray(generated.scenes) ? generated.scenes : []).map((scene, index) => {
+    const raw = scene && typeof scene === 'object' ? scene : {}
+    let sceneId = typeof raw.sceneId === 'string' ? raw.sceneId.trim() : ''
+    if (!sceneId) sceneId = `s${index + 1}`
+    while (usedSceneIds.has(sceneId)) sceneId = `${sceneId}-${index + 1}`
+    usedSceneIds.add(sceneId)
+    const startSeconds = Number.isFinite(raw.startSeconds) ? raw.startSeconds : 0
+    const endSeconds = Number.isFinite(raw.endSeconds) ? raw.endSeconds : startSeconds + 1
+    return {
+      sceneId,
+      startSeconds,
+      endSeconds,
+      caption: typeof raw.caption === 'string' ? raw.caption : '',
+      mediaQuery: typeof raw.mediaQuery === 'string' ? raw.mediaQuery.trim() : '',
+    }
+  })
+
   const media = []
   const mediaIdsByScene = new Map()
   if (ctx.env.PIXABAY_API_KEY) {
-    for (const scene of Array.isArray(generated.scenes) ? generated.scenes : []) {
-      const query = typeof scene.mediaQuery === 'string' ? scene.mediaQuery.trim() : ''
+    const fallbackQuery = typeof generated.title === 'string' ? generated.title.trim().slice(0, 100) : ''
+    for (const scene of generatedScenes) {
+      const query = (scene.mediaQuery || scene.caption.trim() || fallbackQuery).slice(0, 100)
       if (!query) continue
-      try {
-        const params = new URLSearchParams({ key: ctx.env.PIXABAY_API_KEY, q: query, per_page: '3', safesearch: 'true' })
-        const pixabayResponse = await fetch(`https://pixabay.com/api/videos/?${params}`, { signal: AbortSignal.timeout(20_000) })
-        const pixabayText = await pixabayResponse.text().catch(() => '')
-        let pixabayData = null
-        try { pixabayData = pixabayText ? JSON.parse(pixabayText) : null } catch { pixabayData = null }
-        const hit = Array.isArray(pixabayData?.hits) ? pixabayData.hits[0] : null
-        const video = hit?.videos?.medium || hit?.videos?.large || hit?.videos?.small || hit?.videos?.tiny
-        if (hit && video?.url) {
-          const mediaId = `pixabay_${hit.id}`
-          if (!media.some((item) => item.mediaId === mediaId)) {
-            media.push({
-              mediaId,
-              source: 'pixabay',
-              url: video.url,
-              name: (hit.tags || '').split(',')[0]?.trim() || `Pixabay video ${hit.id}`,
-              attribution: hit.user || 'Pixabay',
-              license: 'Pixabay License',
-            })
-          }
-          mediaIdsByScene.set(scene.sceneId, mediaId)
-        }
-      } catch {
-        // Keep the project usable even if one Pixabay lookup fails.
-      }
+      const sceneDuration = Math.max(0, scene.endSeconds - scene.startSeconds)
+      const item = await searchPixabayFootage(ctx.env.PIXABAY_API_KEY, query, aspectRatio, sceneDuration)
+      if (!item) continue
+      if (!media.some((entry) => entry.mediaId === item.mediaId)) media.push(item)
+      mediaIdsByScene.set(scene.sceneId, item.mediaId)
     }
   }
 
-  const scenes = (Array.isArray(generated.scenes) ? generated.scenes : []).map((scene) => ({
-    sceneId: typeof scene.sceneId === 'string' ? scene.sceneId : `s${Math.random().toString(36).slice(2, 8)}`,
-    startSeconds: Number.isFinite(scene.startSeconds) ? scene.startSeconds : 0,
-    endSeconds: Number.isFinite(scene.endSeconds) ? scene.endSeconds : 1,
+  const scenes = generatedScenes.map((scene) => ({
+    sceneId: scene.sceneId,
+    startSeconds: scene.startSeconds,
+    endSeconds: scene.endSeconds,
     mediaId: mediaIdsByScene.get(scene.sceneId) || '',
-    caption: typeof scene.caption === 'string' ? scene.caption : '',
+    caption: scene.caption,
   }))
 
   const { value, errors } = validateVideoProject({
@@ -260,29 +308,6 @@ export function registerVideoProjectRoutes(router) {
 
     await audit(ctx.env, {
       userId: user.id, action: 'video_project.create', detail: value.title, ip: clientIp(ctx.request),
-    })
-
-    const project = await loadProject(ctx.env, id, user.id)
-    return json({ project }, 201)
-  })
-
-  router.post('/api/video-projects/generate', async (ctx) => {
-    const user = await requireUser(ctx)
-    const body = await readJson(ctx.request, 16_000)
-    const idea = typeof body.idea === 'string' ? body.idea.trim() : ''
-    if (!idea) throw new ApiError(400, 'Write an idea for the video.', { code: 'invalid_idea' })
-
-    const aspectRatio = ['9:16', '1:1', '16:9'].includes(body.aspectRatio) ? body.aspectRatio : '9:16'
-    const durationSeconds = Number.isFinite(body.durationSeconds) ? Math.round(body.durationSeconds) : 30
-
-    await enforceRateLimit(ctx.env, `video-project:generate:${user.id}`, 10, 600, 'You have generated too many video projects recently. Try again later.')
-
-    const value = await generateVideoProjectDraft(ctx, idea, aspectRatio, durationSeconds)
-
-    const id = await insertProject(ctx, user, value)
-
-    await audit(ctx.env, {
-      userId: user.id, action: 'video_project.generate', detail: value.title, ip: clientIp(ctx.request),
     })
 
     const project = await loadProject(ctx.env, id, user.id)

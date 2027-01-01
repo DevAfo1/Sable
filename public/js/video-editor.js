@@ -4,13 +4,17 @@
 // Nothing here is simulated: every control changes a real project, "Plan with
 // AI" asks the user's own connected model for the selected clip's settings
 // (POST /api/videos/:id/edit-plan — the clip itself is never uploaded), and
-// "Export clip" renders the whole timeline in the browser with canvas +
-// MediaRecorder (audio through WebAudio) and downloads the result. When the
-// browser cannot record (no MediaRecorder or no canvas.captureStream) the
+// "Export clip" renders the whole timeline in the browser and downloads the
+// result. Video frames are encoded to H.264 with WebCodecs and audio is mixed
+// offline and encoded to AAC when the browser supports it; the vendored
+// mp4-muxer library writes the MP4 file. Browsers without WebCodecs H.264 fall
+// back to canvas + MediaRecorder (MP4 if the browser records it, otherwise
+// WebM) with audio through WebAudio. When the browser can do neither, the
 // export button says exactly that instead of pretending. Nothing about the
 // project is uploaded or stored on the server.
 import { api } from './api.js'
 import { h, icon, openModal, toast } from './ui.js'
+import { Muxer, ArrayBufferTarget } from './vendor/mp4-muxer.mjs'
 
 const MIN_CLIP_MS = 500
 const MAX_CLIP_MS = 120_000
@@ -189,11 +193,18 @@ export function wrapText(text, perLine, maxLines = 3) {
   return lines
 }
 
-/** First MIME type this browser can record, or '' to let it choose. */
+/** First MIME type this browser can record, or '' to let it choose. MP4 is preferred over WebM. */
 export function pickRecorderMime() {
   if (typeof MediaRecorder === 'undefined') return ''
   if (typeof MediaRecorder.isTypeSupported !== 'function') return ''
-  const candidates = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ]
   return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || ''
 }
 
@@ -573,15 +584,50 @@ export function drawFrame(ctx, video, plan, size, withCaption = true) {
   if (withCaption) drawCaption(ctx, plan.caption, plan.captionPosition, size)
 }
 
+const MP4_VIDEO_CODECS = ['avc1.42001f', 'avc1.4d001f', 'avc1.420028', 'avc1.4d0028', 'avc1.640028']
+const MIX_SAMPLE_RATE = 48_000
+const AUDIO_CHUNK_FRAMES = 1024
+
+function canUseRecorder() {
+  return typeof MediaRecorder !== 'undefined' &&
+    typeof HTMLCanvasElement !== 'undefined' &&
+    typeof HTMLCanvasElement.prototype.captureStream === 'function'
+}
+
 /** Human explanation when this browser cannot export. */
 export function exportUnsupportedMessage() {
+  if (typeof VideoEncoder === 'function' || canUseRecorder()) return ''
   if (typeof MediaRecorder === 'undefined') {
-    return 'This browser cannot export video because MediaRecorder is not available here. Open Sable in a current desktop browser (Chrome, Edge, Firefox or Safari) to export the edited clip; the preview and settings still work.'
+    return 'This browser cannot export video because MediaRecorder is not available here and MP4 encoding is not supported. Open Sable in a current desktop browser (Chrome, Edge, Firefox or Safari) to export the edited clip; the preview and settings still work.'
   }
-  if (typeof HTMLCanvasElement === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
-    return 'This browser cannot export video from a canvas. Open Sable in a current desktop browser to export the edited clip; the preview and settings still work.'
+  return 'This browser cannot export video from a canvas. Open Sable in a current desktop browser to export the edited clip; the preview and settings still work.'
+}
+
+/** First H.264 WebCodecs config this browser can encode, or null. */
+export async function pickMp4VideoConfig(size, bitrate = 4_000_000) {
+  if (typeof VideoEncoder !== 'function') return null
+  for (const codec of MP4_VIDEO_CODECS) {
+    const config = { codec, width: size.width, height: size.height, bitrate, framerate: FPS, avc: { format: 'avc' } }
+    try {
+      if (typeof VideoEncoder.isConfigSupported !== 'function') return config
+      const result = await VideoEncoder.isConfigSupported(config)
+      if (result?.supported) return config
+    } catch { /* try the next codec */ }
   }
-  return ''
+  return null
+}
+
+/** AAC-LC WebCodecs config for the given rate and channels, or null. */
+export async function pickMp4AudioConfig(sampleRate, numberOfChannels, bitrate = 128_000) {
+  if (typeof AudioEncoder !== 'function') return null
+  const config = { codec: 'mp4a.40.2', sampleRate, numberOfChannels, bitrate }
+  try {
+    if (typeof AudioEncoder.isConfigSupported !== 'function') return config
+    const result = await AudioEncoder.isConfigSupported(config)
+    return result?.supported ? config : null
+  } catch {
+    return null
+  }
 }
 
 /* ----------------------------- Export pipeline ---------------------------- */
@@ -660,66 +706,267 @@ function scheduleBuffer(ctx, destination, buffer, window, originSeconds) {
  * (the editor uses it for device files held as object URLs or local Files);
  * `readAudio(src)` returns an ArrayBuffer of an audio file's bytes.
  */
-export async function exportTimeline(project, { signal, onProgress = () => {}, resolveSrc = (src) => src, readAudio = null } = {}) {
-  const unsupported = exportUnsupportedMessage()
-  if (unsupported) throw new Error(unsupported)
+/** Pause every clip, seek it to its trim start and set its playback speed. */
+async function prepareVideosForPlayback(videos, clean, signal) {
+  for (let index = 0; index < videos.length; index += 1) {
+    const video = videos[index]
+    const clip = clean.clips[index]
+    try { video.pause() } catch { /* not playing */ }
+    if (Math.abs(video.currentTime * 1000 - clip.trimStartMs) > 1) {
+      const seeked = waitForEvent(video, 'seeked', { signal, timeoutMs: 10_000 })
+      video.currentTime = clip.trimStartMs / 1000
+      await seeked
+    }
+    if (signal?.aborted) throw abortError()
+    video.playbackRate = clip.speed
+  }
+}
 
-  let clean = clampProject(project)
-  if (!clean.clips.length) throw new Error('Add at least one clip before exporting.')
-  if (clean.clips.some((clip) => !clip.src)) throw new Error('A clip on the timeline has no file to play. Remove it or add another clip.')
+/**
+ * Mix every clip's own sound, the music and the voice-overs offline into one
+ * 48 kHz stereo buffer for MP4 encoding. Returns null when no offline audio
+ * context exists in this browser.
+ */
+async function renderOfflineMix(clean, layout, readBytes, warnings, signal) {
+  const OfflineCtor = window.OfflineAudioContext || window.webkitOfflineAudioContext
+  if (!OfflineCtor) return null
+  const length = Math.max(1, Math.ceil((layout.totalMs / 1000) * MIX_SAMPLE_RATE))
+  const ctx = new OfflineCtor(2, length, MIX_SAMPLE_RATE)
+  for (let index = 0; index < clean.clips.length; index += 1) {
+    const clip = clean.clips[index]
+    const slot = layout.clips[index]
+    try {
+      const buffer = await loadAudioBuffer(ctx, clip.src, readBytes)
+      const source = ctx.createBufferSource()
+      source.buffer = buffer
+      const speed = isNum(clip.speed) && clip.speed > 0 ? clip.speed : 1
+      source.playbackRate.value = speed
+      const startMs = Math.max(0, slot.outStartMs)
+      const stopMs = Math.max(startMs, Math.min(layout.totalMs, slot.outEndMs))
+      if (stopMs > startMs) {
+        source.connect(ctx.destination)
+        source.start(startMs / 1000, Math.max(0, clip.trimStartMs) / 1000)
+        source.stop(stopMs / 1000 + 0.02)
+      }
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error
+      warnings.push(`The audio of “${clip.name}” could not be decoded, so that clip is silent in the MP4.`)
+    }
+    if (signal?.aborted) throw abortError()
+  }
+  for (const window_ of musicWindow(clean.music, layout.totalMs)) {
+    try {
+      const buffer = await loadAudioBuffer(ctx, clean.music.src, readBytes)
+      scheduleBuffer(ctx, ctx.destination, buffer, window_, 0)
+    } catch {
+      warnings.push('The background music could not be decoded, so the MP4 has no music.')
+    }
+  }
+  for (const window_ of voiceWindows(clean.voiceOvers, layout.totalMs)) {
+    const voice = clean.voiceOvers.find((entry) => entry.id === window_.id)
+    if (!voice) continue
+    try {
+      const buffer = await loadAudioBuffer(ctx, voice.src, readBytes)
+      scheduleBuffer(ctx, ctx.destination, buffer, window_, 0)
+    } catch {
+      warnings.push(`The voice-over “${voice.name}” could not be decoded, so it was left out.`)
+    }
+  }
+  if (signal?.aborted) throw abortError()
+  return await ctx.startRendering()
+}
 
-  const videos = []
+/** Encode a rendered AudioBuffer to AAC chunks for the MP4 muxer. */
+async function encodeMp4Audio(audioBuffer, config, signal) {
+  const chunks = []
+  let failure = null
+  const encoder = new AudioEncoder({
+    output: (chunk, meta) => { chunks.push({ chunk, meta }) },
+    error: (error) => { failure = failure || error },
+  })
+  try {
+    encoder.configure(config)
+    const channels = audioBuffer.numberOfChannels
+    const sampleRate = audioBuffer.sampleRate
+    const data = []
+    for (let channel = 0; channel < channels; channel += 1) data.push(audioBuffer.getChannelData(channel))
+    for (let offset = 0; offset < audioBuffer.length; offset += AUDIO_CHUNK_FRAMES) {
+      if (signal?.aborted) throw abortError()
+      if (failure) throw failure
+      const frames = Math.min(AUDIO_CHUNK_FRAMES, audioBuffer.length - offset)
+      const planar = new Float32Array(frames * channels)
+      for (let channel = 0; channel < channels; channel += 1) {
+        planar.set(data[channel].subarray(offset, offset + frames), channel * frames)
+      }
+      const audioData = new AudioData({
+        format: 'f32-planar',
+        sampleRate,
+        numberOfFrames: frames,
+        numberOfChannels: channels,
+        timestamp: Math.round((offset / sampleRate) * 1_000_000),
+        data: planar,
+      })
+      encoder.encode(audioData)
+      audioData.close?.()
+      while (encoder.encodeQueueSize > 8) {
+        if (signal?.aborted) throw abortError()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+    }
+    await encoder.flush()
+    if (failure) throw failure
+    return chunks
+  } finally {
+    try { encoder.close() } catch { /* already closed */ }
+  }
+}
+
+/** Render the timeline to an MP4 file with WebCodecs (H.264 + AAC) and mp4-muxer. */
+async function recordMp4({ clean, layout, size, canvas, videos, ctx, config, signal, onProgress, readBytes, warnings }) {
+  // 1. Audio is mixed offline, then encoded to AAC.
+  let audio = null
+  if (!clean.muted) {
+    let audioBuffer = null
+    try {
+      audioBuffer = await renderOfflineMix(clean, layout, readBytes, warnings, signal)
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error
+      warnings.push('Audio could not be prepared for the MP4, so the export has no sound.')
+    }
+    if (audioBuffer) {
+      const audioConfig = await pickMp4AudioConfig(audioBuffer.sampleRate, audioBuffer.numberOfChannels)
+      if (!audioConfig) {
+        warnings.push('This browser cannot encode AAC audio, so the MP4 export has no sound.')
+      } else {
+        try {
+          const chunks = await encodeMp4Audio(audioBuffer, audioConfig, signal)
+          if (chunks.length) audio = { chunks, sampleRate: audioBuffer.sampleRate, numberOfChannels: audioBuffer.numberOfChannels }
+          else warnings.push('Audio encoding produced no sound, so the MP4 export is silent.')
+        } catch (error) {
+          if (error?.name === 'AbortError') throw error
+          warnings.push('Audio could not be encoded for MP4, so the export has no sound.')
+        }
+      }
+    }
+  }
+
+  // 2. Video frames are encoded while the timeline plays in real time.
+  const videoChunks = []
+  let failure = null
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => { videoChunks.push({ chunk, meta }) },
+    error: (error) => { failure = failure || error },
+  })
+  try {
+    encoder.configure(config)
+    const started = []
+    const ended = []
+    const paintClip = (index) => clipPaint(clean.clips[index], clean)
+    // Clip 1 starts at once; every other clip waits for its timeline position.
+    try { videos[0].play().catch(() => {}) } catch { /* the frame timer still draws */ }
+    started[0] = true
+    const startedAt = Date.now()
+    let lastFrameAt = -Infinity
+    let frameCount = 0
+
+    await new Promise((resolve, reject) => {
+      let finished = false
+      const finish = (error) => {
+        if (finished) return
+        finished = true
+        signal?.removeEventListener('abort', onCancel)
+        if (error) reject(error)
+        else resolve()
+      }
+      const onCancel = () => finish(abortError())
+      signal?.addEventListener('abort', onCancel, { once: true })
+      const tick = () => {
+        if (finished) return
+        if (signal?.aborted) { finish(abortError()); return }
+        if (failure) { finish(failure); return }
+        const t = Date.now() - startedAt
+        // A clip that has reached its end on the timeline is paused, so its
+        // picture stops as soon as its last frame is past.
+        for (let index = 0; index < videos.length; index += 1) {
+          if (started[index] && !ended[index] && t >= layout.clips[index].outEndMs) {
+            ended[index] = true
+            try { videos[index].pause() } catch { /* not playing */ }
+          }
+        }
+        // Start upcoming clips just before their first frame is needed so
+        // they overlap the outgoing clip exactly as the layout says.
+        for (let index = 1; index < videos.length; index += 1) {
+          if (started[index]) continue
+          const slot = layout.clips[index]
+          if (t >= slot.outStartMs - START_LEAD_MS) {
+            started[index] = true
+            if (t < slot.outEndMs) videos[index].play().catch(() => {})
+          }
+        }
+        const frame = frameAt(layout, t)
+        if (frame) {
+          if (frame.transition.durationMs > 0) {
+            drawTransition(ctx, { video: videos[frame.from], clip: paintClip(frame.from) }, { video: videos[frame.to], clip: paintClip(frame.to) }, frame.transition, frame.progress, size)
+          } else {
+            drawTransition(ctx, { video: videos[frame.to], clip: paintClip(frame.to) }, null, { type: 'cut' }, 0, size)
+          }
+          drawCaption(ctx, clean.caption, clean.captionPosition, size)
+        }
+        if (t - lastFrameAt >= 1000 / FPS - 2 && typeof VideoFrame === 'function') {
+          lastFrameAt = t
+          const videoFrame = new VideoFrame(canvas, {
+            timestamp: Math.round(t * 1000),
+            duration: Math.round(1_000_000 / FPS),
+          })
+          encoder.encode(videoFrame, { keyFrame: frameCount % (FPS * 2) === 0 })
+          videoFrame.close()
+          frameCount += 1
+        }
+        onProgress(clamp((t / Math.max(1, layout.totalMs)) * 100, 0, 99))
+        if (t >= layout.totalMs || t > layout.totalMs + 20_000) { finish(); return }
+        if (encoder.encodeQueueSize > 4) setTimeout(tick, 0)
+        else nextFrame(tick)
+      }
+      tick()
+    })
+    for (const video of videos) { try { video.pause() } catch { /* not playing */ } }
+    if (signal?.aborted) throw abortError()
+    await encoder.flush()
+    if (failure) throw failure
+    if (!videoChunks.length) throw new Error('The MP4 encoder produced no frames. Try again, or export from a current desktop browser.')
+  } finally {
+    try { encoder.close() } catch { /* already closed */ }
+  }
+
+  // 3. Mux the encoded tracks into an MP4 file in memory.
+  const target = new ArrayBufferTarget()
+  const muxer = new Muxer({
+    target,
+    video: { codec: 'avc', width: size.width, height: size.height },
+    ...(audio ? { audio: { codec: 'aac', numberOfChannels: audio.numberOfChannels, sampleRate: audio.sampleRate } } : {}),
+    fastStart: 'in-memory',
+    firstTimestampBehavior: 'offset',
+  })
+  if (audio) for (const { chunk, meta } of audio.chunks) muxer.addAudioChunk(chunk, meta)
+  for (const { chunk, meta } of videoChunks) muxer.addVideoChunk(chunk, meta)
+  muxer.finalize()
+  const blob = new Blob([target.buffer], { type: 'video/mp4' })
+  if (!blob.size) throw new Error('The browser produced an empty MP4. Try again, or export from a current desktop browser.')
+  return { blob, mime: 'video/mp4', extension: 'mp4', warnings, durationMs: layout.totalMs }
+}
+
+/** Record the timeline with MediaRecorder and WebAudio (the non-WebCodecs path). */
+async function recordWithMediaRecorder({ clean, layout, size, canvas, videos, ctx, warnings, signal, onProgress, readBytes }) {
   let audioCtx = null
   let recorder = null
   let stream = null
-  let sources = []
-  const warnings = []
-  const media = (src) => resolveSrc(src)
-
-  const readBytes = async (src) => {
-    if (typeof readAudio === 'function') return readAudio(src)
-    const response = await fetch(media(src), { credentials: 'same-origin' })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    return response.arrayBuffer()
-  }
-
+  const sources = []
   try {
-    // 1. Load every clip's metadata and read its real length and picture size.
-    const durations = []
-    for (const clip of clean.clips) {
-      const video = document.createElement('video')
-      video.preload = 'auto'
-      video.playsInline = true
-      video.src = media(clip.src)
-      video.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none'
-      document.body.appendChild(video)
-      videos.push(video)
-      if (video.readyState < 1) await waitForEvent(video, 'loadedmetadata', { signal })
-      if (signal?.aborted) throw abortError()
-      if (!video.videoWidth || !video.videoHeight) throw new Error(`“${clip.name}” did not report a picture size, so the timeline cannot be exported here.`)
-      const seconds = Number(video.duration)
-      durations.push(Number.isFinite(seconds) && seconds > 0 ? clamp(Math.round(seconds * 1000), MIN_CLIP_MS, MAX_CLIP_MS) : clip.durationMs)
-    }
-    clean = clampProject({ ...clean, clips: clean.clips.map((clip, index) => ({ ...clip, durationMs: durations[index] ?? null })) })
-    const layout = timelineLayout(clean)
-    if (!(layout.totalMs > 0)) throw new Error('The timeline is empty. Add a clip with some length and try again.')
-    if (layout.totalMs > MAX_TIMELINE_MS) {
-      throw new Error(`This timeline runs ${formatSeconds(layout.totalMs)}, and an export is capped at ${formatSeconds(MAX_TIMELINE_MS)}. Trim or remove a clip and try again.`)
-    }
-    const first = clean.clips[0]
-    const size = outputSize(videos[0].videoWidth, videos[0].videoHeight, clean.aspect, MAX_SIDE)
-
-    // 2. Canvas + recorder stream.
-    const canvas = document.createElement('canvas')
-    canvas.width = size.width
-    canvas.height = size.height
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('This browser could not prepare the drawing surface for export. Open Sable in a current desktop browser to export the edited clip.')
-    drawTransition(ctx, { video: videos[0], clip: clipPaint(first, clean) }, null, { type: 'cut' }, 0, size)
+    // Canvas + recorder stream.
     stream = canvas.captureStream(FPS)
 
-    // 3. Audio: every clip's own sound, the music and the voice-overs mixed
-    //    through WebAudio into the recorder only (never to the speakers).
+    // Audio: every clip's own sound, the music and the voice-overs mixed
+    // through WebAudio into the recorder only (never to the speakers).
     const audible = !clean.muted
     let destination = null
     const pendingAudio = [] // { buffer, window } — scheduled only when recording is about to start
@@ -762,27 +1009,6 @@ export async function exportTimeline(project, { signal, onProgress = () => {}, r
         warnings.push('Audio could not be captured in this browser, so the export has no sound.')
       }
     }
-
-    // 4. Prepare every video at its trim start.
-    for (let index = 0; index < videos.length; index += 1) {
-      const video = videos[index]
-      const clip = clean.clips[index]
-      try { video.pause() } catch { /* not playing */ }
-      if (Math.abs(video.currentTime * 1000 - clip.trimStartMs) > 1) {
-        const seeked = waitForEvent(video, 'seeked', { signal, timeoutMs: 10_000 })
-        video.currentTime = clip.trimStartMs / 1000
-        await seeked
-      }
-      if (signal?.aborted) throw abortError()
-      video.playbackRate = clip.speed
-    }
-    const wipes = []
-    for (let index = 0; index < clean.clips.length; index += 1) {
-      const clip = clean.clips[index]
-      if (layout.clips[index].overlapMs > 0) wipes.push(clip.transitionIn)
-    }
-    if (wipes.length) warnings.push(`${wipes.length} transition${wipes.length === 1 ? '' : 's'} rendered; check the result, as browser timing can differ slightly from the timeline.`)
-    if (clean.clips.some((clip) => clip.speed > 2) && audible) warnings.push('Browsers usually silence audio above 2× speed; lower the speed if those clips need sound.')
 
     const mime = pickRecorderMime()
     recorder = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 4_000_000 })
@@ -874,6 +1100,95 @@ export async function exportTimeline(project, { signal, onProgress = () => {}, r
     try { if (recorder && recorder.state !== 'inactive') recorder.stop() } catch { /* already stopped */ }
     try { stream?.getTracks().forEach((track) => track.stop()) } catch { /* nothing to stop */ }
     if (audioCtx) { try { await audioCtx.close() } catch { /* already closed */ } }
+  }
+}
+
+export async function exportTimeline(project, { signal, onProgress = () => {}, resolveSrc = (src) => src, readAudio = null } = {}) {
+  const unsupported = exportUnsupportedMessage()
+  if (unsupported) throw new Error(unsupported)
+
+  let clean = clampProject(project)
+  if (!clean.clips.length) throw new Error('Add at least one clip before exporting.')
+  if (clean.clips.some((clip) => !clip.src)) throw new Error('A clip on the timeline has no file to play. Remove it or add another clip.')
+
+  const videos = []
+  const warnings = []
+  const media = (src) => resolveSrc(src)
+
+  const readBytes = async (src) => {
+    if (typeof readAudio === 'function') return readAudio(src)
+    const response = await fetch(media(src), { credentials: 'same-origin' })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return response.arrayBuffer()
+  }
+
+  try {
+    // 1. Load every clip's metadata and read its real length and picture size.
+    const durations = []
+    for (const clip of clean.clips) {
+      const video = document.createElement('video')
+      video.preload = 'auto'
+      video.playsInline = true
+      video.src = media(clip.src)
+      video.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none'
+      document.body.appendChild(video)
+      videos.push(video)
+      if (video.readyState < 1) await waitForEvent(video, 'loadedmetadata', { signal })
+      if (signal?.aborted) throw abortError()
+      if (!video.videoWidth || !video.videoHeight) throw new Error(`“${clip.name}” did not report a picture size, so the timeline cannot be exported here.`)
+      const seconds = Number(video.duration)
+      durations.push(Number.isFinite(seconds) && seconds > 0 ? clamp(Math.round(seconds * 1000), MIN_CLIP_MS, MAX_CLIP_MS) : clip.durationMs)
+    }
+    clean = clampProject({ ...clean, clips: clean.clips.map((clip, index) => ({ ...clip, durationMs: durations[index] ?? null })) })
+    const layout = timelineLayout(clean)
+    if (!(layout.totalMs > 0)) throw new Error('The timeline is empty. Add a clip with some length and try again.')
+    if (layout.totalMs > MAX_TIMELINE_MS) {
+      throw new Error(`This timeline runs ${formatSeconds(layout.totalMs)}, and an export is capped at ${formatSeconds(MAX_TIMELINE_MS)}. Trim or remove a clip and try again.`)
+    }
+    const first = clean.clips[0]
+    const size = outputSize(videos[0].videoWidth, videos[0].videoHeight, clean.aspect, MAX_SIDE)
+
+    // 2. Canvas and the first frame.
+    const canvas = document.createElement('canvas')
+    canvas.width = size.width
+    canvas.height = size.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('This browser could not prepare the drawing surface for export. Open Sable in a current desktop browser to export the edited clip.')
+    drawTransition(ctx, { video: videos[0], clip: clipPaint(first, clean) }, null, { type: 'cut' }, 0, size)
+
+    // 3. Prepare every video at its trim start.
+    await prepareVideosForPlayback(videos, clean, signal)
+    const audible = !clean.muted
+    const wipes = []
+    for (let index = 0; index < clean.clips.length; index += 1) {
+      const clip = clean.clips[index]
+      if (layout.clips[index].overlapMs > 0) wipes.push(clip.transitionIn)
+    }
+    if (wipes.length) warnings.push(`${wipes.length} transition${wipes.length === 1 ? '' : 's'} rendered; check the result, as browser timing can differ slightly from the timeline.`)
+    if (clean.clips.some((clip) => clip.speed > 2) && audible) warnings.push('Browsers usually silence audio above 2× speed; lower the speed if those clips need sound.')
+
+    // 4. MP4 first when WebCodecs H.264 is available; otherwise record with the browser.
+    const mp4Config = await pickMp4VideoConfig(size)
+    if (!mp4Config && !canUseRecorder()) {
+      throw new Error('This browser cannot export video because MP4 encoding and MediaRecorder are not available here. Open Sable in a current desktop browser to export the edited clip.')
+    }
+    if (mp4Config) {
+      try {
+        const result = await recordMp4({
+          clean, layout, size, canvas, videos, ctx, config: mp4Config, signal, onProgress, readBytes, warnings,
+        })
+        onProgress(100)
+        return result
+      } catch (error) {
+        if (error?.name === 'AbortError' || !canUseRecorder()) throw error
+        warnings.push('MP4 encoding could not finish in this browser, so the export used the browser recorder instead.')
+        await prepareVideosForPlayback(videos, clean, signal)
+      }
+    }
+    return await recordWithMediaRecorder({
+      clean, layout, size, canvas, videos, ctx, warnings, signal, onProgress, readBytes,
+    })
+  } finally {
     for (const video of videos) {
       try { video.pause() } catch { /* not playing */ }
       video.removeAttribute('src')
@@ -1767,7 +2082,7 @@ export function openVideoEditor(item, { onClose = null } = {}) {
     exportBtn.disabled = true
     note.textContent = unsupported
   } else {
-    note.textContent = 'Export renders the whole timeline in this browser with canvas, WebAudio and MediaRecorder at up to 1280 px on the long side. Transitions overlap the two clips they join; the preview plays only the selected clip. Nothing is uploaded or stored on the server.'
+    note.textContent = 'Export renders the whole timeline in this browser at up to 1280 px on the long side: MP4 (H.264 + AAC) where WebCodecs is available, otherwise the browser recorder (MP4 or WebM). Transitions overlap the two clips they join; the preview plays only the selected clip. Nothing is uploaded or stored on the server.'
   }
   writeControls()
   // The preview is the selected (first) clip: seek it to its trim start once it loads.

@@ -115,3 +115,12 @@ Set the Worker secret `PIXABAY_API_KEY` to a Pixabay API key.
 
 The `/api/media/pixabay` route returns video hits with `attribution` and `license`
 fields. Each selected item stores those fields with the media row.
+
+AI generation (`/api/video-projects/pipeline` and `/api/video-projects/storyboard`)
+also searches Pixabay. The model gives each
+scene a short `mediaQuery`. The Worker searches Pixabay for that query, picks a
+clip that matches the project aspect ratio and scene length, adds it to `media`
+with its `attribution` and `license`, and sets the scene `mediaId`. If a scene
+has no query, the Worker uses the scene caption, then the project title. If
+`PIXABAY_API_KEY` is not set or one lookup fails, the project is still created
+without that clip.
