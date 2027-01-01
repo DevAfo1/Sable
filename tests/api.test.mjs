@@ -2944,8 +2944,10 @@ await test('skills: unauthenticated callers are refused; the list is honest abou
 
   const plain = await call('GET', '/api/skills', { cookie: skyler.cookie })
   assert.equal(plain.status, 200, plain.text)
-  assert.deepEqual(plain.data.skills.map((skill) => skill.id), ['gmail_recent', 'calendar_upcoming', 'drive_recent', 'github_repos', 'slack_channels', 'notion_search'])
-  for (const skill of plain.data.skills) {
+  const integrationSkills = plain.data.skills.filter((skill) => skill.kind !== 'instruction')
+  const instructionSkills = plain.data.skills.filter((skill) => skill.kind === 'instruction')
+  assert.deepEqual(integrationSkills.map((skill) => skill.id), ['gmail_recent', 'calendar_upcoming', 'drive_recent', 'github_repos', 'slack_channels', 'notion_search'])
+  for (const skill of integrationSkills) {
     assert.equal(skill.configured, false, `${skill.id} is not configured without credentials`)
     assert.equal(skill.connected, false)
     assert.equal(skill.available, false)
@@ -2953,6 +2955,18 @@ await test('skills: unauthenticated callers are refused; the list is honest abou
     assert.ok(skill.name.length > 3 && skill.description.length > 30, `${skill.id} has real copy`)
     assert.ok(skill.providerName && skill.providerIcon && skill.action)
     assert.match(skill.description, /Read-only|read-only|Read the|List the|Search the/)
+  }
+  assert.deepEqual(instructionSkills.map((skill) => skill.id), ['gamefactory', 'stickman-video-director', 'contentskills', 'filament', 'huobao-drama', 'cinematic-scroll'])
+  for (const skill of instructionSkills) {
+    assert.equal(skill.provider, 'instruction')
+    assert.equal(skill.configured, true)
+    assert.equal(skill.connected, true)
+    assert.equal(skill.available, true)
+    assert.deepEqual(skill.missing, [])
+    assert.ok(skill.name.length > 3 && skill.description.length > 80, `${skill.id} has a real description`)
+    assert.match(skill.description, /Guidance only|Work on|Plan|Write|Build|Direct/, `${skill.id} says when to use it`)
+    assert.ok(skill.providerSummary.length > 40, `${skill.id} says what the person must supply`)
+    assert.ok(skill.folder.startsWith('.agents/skills/'))
   }
   assert.ok(!plain.text.includes('access_enc') && !plain.text.includes('refresh_enc') && !plain.text.includes('ya29.'))
 
@@ -3035,6 +3049,18 @@ await test('skills: enabling needs a configured, connected provider; unknown ski
   const back = await call('PATCH', `/api/conversations/${skillConv}`, { cookie: skyler.cookie, withEnv: INT_ENV, body: { skills: ['gmail_recent', 'gmail_recent'] } })
   assert.equal(back.status, 200)
   assert.deepEqual(back.data.skills, ['gmail_recent'], 'duplicates are dropped')
+
+  // Instruction skills need no provider connection or server secret; they add guidance only.
+  const guide = await call('POST', '/api/conversations', { cookie: skyler.cookie, body: { surface: 'chat', title: 'Guide thread', skills: ['cinematic-scroll'] } })
+  assert.equal(guide.status, 201, guide.text)
+  assert.deepEqual(guide.data.skills, ['cinematic-scroll'])
+  const guideId = guide.data.conversation.id
+  const guidePatch = await call('PATCH', `/api/conversations/${guideId}`, { cookie: skyler.cookie, body: { skills: ['cinematic-scroll', 'gamefactory', 'gmail_recent'] } })
+  assert.equal(guidePatch.status, 503, 'an integration skill in the same list still needs its provider secret')
+  const guideOnly = await call('PATCH', `/api/conversations/${guideId}`, { cookie: skyler.cookie, body: { skills: ['cinematic-scroll', 'gamefactory', 'filament', 'contentskills', 'huobao-drama', 'stickman-video-director'] } })
+  assert.equal(guideOnly.status, 200, guideOnly.text)
+  assert.deepEqual(guideOnly.data.skills, ['cinematic-scroll', 'gamefactory', 'filament', 'contentskills', 'huobao-drama', 'stickman-video-director'])
+  assert.deepEqual((await call('GET', `/api/conversations/${guideId}`, { cookie: skyler.cookie })).data.skills, guideOnly.data.skills)
 })
 
 let mainAssistantId = null
