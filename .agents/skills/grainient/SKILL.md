@@ -1,3 +1,8 @@
+---
+name: grainient
+description: Gradients and backgrounds. Use when the person needs hero backgrounds, gradient fills, animated backdrops or shader effects. Guidance only: Grainient is a paid asset library; Sable cannot download assets.
+---
+
 # Grainient: gradients and backgrounds
 
 Upstream: https://grainient.supply (Freemium, $149/yr or $299 lifetime).

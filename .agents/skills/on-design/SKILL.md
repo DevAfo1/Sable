@@ -1,3 +1,8 @@
+---
+name: on-design
+description: Designer community and portfolio. Use when the person wants to share design work, find collaborators or hire a designer. Guidance only: on.design is invite-only; Sable cannot create accounts or post.
+---
+
 # on.design: designer community and portfolio
 
 Upstream: https://on.design (Freemium, $8/mo Pro, $40/mo Business).

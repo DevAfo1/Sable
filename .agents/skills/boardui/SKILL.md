@@ -1,3 +1,8 @@
+---
+name: boardui
+description: React design system for dashboards and agents. Use when the person needs dashboard components, charts, tables or agentic UI (composer, thinking states, task lists). Guidance only: Sable cannot install components.
+---
+
 # BoardUI: React design system for dashboards and agents
 
 Upstream: https://www.boardui.com (Freemium).

@@ -1,3 +1,8 @@
+---
+name: kobra
+description: Motion components for React. Use when the person needs shadcn/ui components with engineered motion, micro-interactions, accessibility and sound design. Guidance only: Sable cannot install components.
+---
+
 # Kobra: motion components for React
 
 Upstream: https://kobra.systems (Freemium).

@@ -1,3 +1,8 @@
+---
+name: bklit
+description: Analytics and chart components. Use when the person needs web analytics (cookieless, real-time) or chart components for dashboards. Guidance only: Bklit needs its SDK and backend; Sable cannot host analytics.
+---
+
 # Bklit: analytics and chart components
 
 Upstream: https://bklit.com (Open source).

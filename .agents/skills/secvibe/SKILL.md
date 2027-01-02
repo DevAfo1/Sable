@@ -1,3 +1,8 @@
+---
+name: secvibe
+description: Security for AI-generated code. Use when the person builds with AI coding assistants (Cursor, Copilot, Claude Code) and needs security review, vulnerability detection, or secure coding guidance. Guidance only: Sable cannot scan or fix code.
+---
+
 # SecVibe: security for AI-generated code
 
 Upstream: https://secvibe.gcsa.com (Proprietary). SecVibe Code co-developed by GCSA and HKU.

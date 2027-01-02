@@ -1,3 +1,8 @@
+---
+name: transitions-dev
+description: UI motion for coding agents. Use when the person needs crafted CSS/React transitions, motion tokens or a motion audit. Guidance only: Sable cannot install transitions.
+---
+
 # Transitions.dev: UI motion for coding agents
 
 Upstream: https://transitions.dev (Freemium).

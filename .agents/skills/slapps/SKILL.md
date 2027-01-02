@@ -1,3 +1,8 @@
+---
+name: slapps
+description: Design sites and apps with Claude. Use when the person wants AI-designed websites or apps from a one-sentence description. Guidance only: slapps is a paid design service; Sable cannot generate designs.
+---
+
 # slapps: design sites and apps with Claude
 
 Upstream: https://slapps.tech (Proprietary).

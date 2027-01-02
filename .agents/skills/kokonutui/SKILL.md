@@ -1,3 +1,8 @@
+---
+name: kokonutui
+description: React and AI components. Use when the person needs React components (buttons, cards, inputs, navigation, media, feedback, text, backgrounds) or AI-specific components (chat, prompt, reasoning, tool calls, voice). Guidance only: Sable cannot install npm packages.
+---
+
 # KokonutUI: React and AI components
 
 Upstream: https://kokonutui.com (MIT).

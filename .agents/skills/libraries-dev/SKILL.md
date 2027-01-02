@@ -1,3 +1,8 @@
+---
+name: libraries-dev
+description: High-crafted UI effects for AI agents. Use when the person needs border beams, thinking orbs, gooey shapes, voice glow, distortion waves or liquid metal effects. Guidance only: Sable cannot install npm packages.
+---
+
 # Libraries.dev: high-crafted UI effects for AI agents
 
 Upstream: https://libraries.dev (MIT).

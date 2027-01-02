@@ -1,3 +1,8 @@
+---
+name: beui
+description: Animated React and React Native components. Use when the person needs animated buttons, menus, dialogs, inputs, charts, AI agent interfaces or micro-interactions for web or mobile. Guidance only: Sable cannot install components.
+---
+
 # beUI: animated React and React Native components
 
 Upstream: https://beui.dev (MIT).

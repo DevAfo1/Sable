@@ -1,3 +1,8 @@
+---
+name: evilcharts
+description: Animated React chart components. Use when the person needs beautiful, animated charts (area, line, bar, composed, pie, radial, radar, Sankey, heatmap) for dashboards. Guidance only: Sable cannot install chart components.
+---
+
 # EvilCharts: animated React chart components
 
 Upstream: https://evilcharts.com (MIT).

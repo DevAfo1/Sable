@@ -1,3 +1,8 @@
+---
+name: uiarc
+description: React components and blocks with motion. Use when the person needs product UI components, blocks, screens or charts with built-in motion. Guidance only: Sable cannot install components.
+---
+
 # Arc UI: React components and blocks with motion
 
 Upstream: https://uiarc.dev (Freemium).

@@ -1,3 +1,8 @@
+---
+name: inspora
+description: Design inspiration gallery. Use when the person needs visual references, moodboards, colour/typography direction or a starting visual direction across web, branding, product, motion, illustration, 3D and print. Guidance only: Inspora is a free browsable archive; Sable cannot fetch or store images.
+---
+
 # Inspora: design inspiration gallery
 
 Upstream: https://www.inspora.design (Proprietary, free to browse).

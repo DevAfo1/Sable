@@ -1,3 +1,8 @@
+---
+name: motion
+description: Animation library for React and JS. Use when the person needs layout animations, scroll effects, gestures, springs or view transitions. Guidance only: Sable cannot install packages.
+---
+
 # Motion: animation library for React and JS
 
 Upstream: https://motion.dev (MIT). Formerly Framer Motion.

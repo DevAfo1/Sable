@@ -1,3 +1,8 @@
+---
+name: metalforge
+description: Shaders for SwiftUI, React Native and web. Use when the person wants shader-grade visual effects (glass, orbs, backgrounds, buttons, cards, loaders) without writing Metal Shading Language. Guidance only: Sable cannot render or export shaders.
+---
+
 # MetalForge: shaders for SwiftUI, React Native and web
 
 Upstream: https://metalforge.xyz (Freemium).

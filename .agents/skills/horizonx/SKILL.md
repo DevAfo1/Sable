@@ -1,3 +1,8 @@
+---
+name: horizonx
+description: UI kits, textures, shaders and mockups. Use when the person needs Figma UI kits, React/Tailwind components, generative textures, WebGL shaders or 3D device mockups. Guidance only: HorizonX is a paid subscription; Sable cannot access its library.
+---
+
 # HorizonX: UI kits, textures, shaders and mockups
 
 Upstream: https://horizonx.so (Proprietary).

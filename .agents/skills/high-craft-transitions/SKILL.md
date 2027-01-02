@@ -1,3 +1,8 @@
+---
+name: high-craft-transitions
+description: High-craft UI transitions. Use when the person wants polished micro-interactions: edge glow, arc paths, squash and stretch, text morph, stagger, genie effect, icon swap, odometer, icon to search bar, ring to checkbox. Guidance only: Sable cannot install packages.
+---
+
 # High craft UI transitions
 
 ## Transitions included

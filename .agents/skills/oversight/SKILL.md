@@ -1,3 +1,8 @@
+---
+name: oversight
+description: Webflow and Framer templates as AI prompts. Use when the person wants a template-based site, sections, components or video skills for Claude, Cursor or v0. Guidance only: Oversight Supply is a paid membership; Sable cannot access or host templates.
+---
+
 # Oversight: Webflow and Framer templates as AI prompts
 
 Upstream: https://supply.madebyoversight.com (Freemium). Also https://www.madebyoversight.com.

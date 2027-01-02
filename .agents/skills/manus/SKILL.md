@@ -1,3 +1,8 @@
+---
+name: manus
+description: Autonomous AI agent platform. Use when the person wants to build apps, create media, research, automate work or connect tools using an autonomous agent. Guidance only: Manus runs in its own sandbox; Sable cannot execute Manus tasks.
+---
+
 # Manus: autonomous AI agent platform
 
 Upstream: https://manus.im (Proprietary).

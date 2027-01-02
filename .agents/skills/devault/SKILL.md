@@ -1,3 +1,8 @@
+---
+name: devault
+description: UI design library and DESIGN.md for AI. Use when the person needs a design direction, design tokens or real-world UI references for an app or site. Guidance only: Devault is a paid library with a free DESIGN.md tier; Sable cannot query it.
+---
+
 # Devault: UI design library and DESIGN.md for AI
 
 Upstream: https://devault.design (Freemium, $9/mo Pro).

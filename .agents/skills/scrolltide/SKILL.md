@@ -1,3 +1,8 @@
+---
+name: scrolltide
+description: Scroll-driven templates and components. Use when the person wants a scrollytelling site, animated sections, 3D scenes or shader backgrounds. Guidance only: Scrolltide is a paid library; Sable cannot access it.
+---
+
 # Scrolltide: scroll-driven templates and components
 
 Upstream: https://www.scrolltide.co (Freemium, $39/mo or $299 lifetime).

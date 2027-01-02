@@ -1,3 +1,8 @@
+---
+name: bencho
+description: Interactive React micro-interactions. Use when the person needs polished micro-interactions, sliders, toggles, ratings, counters or UI sounds. Guidance only: Sable cannot install components.
+---
+
 # Bencho: interactive React micro-interactions
 
 Upstream: https://bencho.dev (Freemium).

@@ -1,3 +1,8 @@
+---
+name: animejs
+description: JavaScript animation engine. Use when the person needs CSS, SVG, JS object or Three.js animations with timelines, stagger and springs. Guidance only: Sable cannot install packages.
+---
+
 # Anime.js: JavaScript animation engine
 
 Upstream: https://animejs.com (MIT).
