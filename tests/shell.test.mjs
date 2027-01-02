@@ -145,9 +145,61 @@ const SKILL_CATALOG = [
     configured: false, missing: ['NOTION_CLIENT_ID'], connected: false, available: false,
   },
 ]
+// Instruction skills: always available, no provider connection or server secret needed.
+const INSTRUCTION_SKILL_CATALOG = [
+  {
+    id: 'gamefactory', name: 'GameFactory: game generation guide', description: 'Plan and build games and game assets.',
+    provider: 'instruction', providerName: 'Instruction skills', providerIcon: 'book',
+    providerSummary: 'Needs a local computer with the target engine, Python tooling, a GPU and provider API keys. Sable cannot run the pipeline.',
+    cannot: 'Does not add tools, network calls or local programs. The assistant cannot render, build or publish from Sable.',
+    action: 'instructions', query: null, kind: 'instruction',
+    configured: true, missing: [], connected: true, available: true,
+  },
+  {
+    id: 'stickman-video-director', name: 'Stickman video director', description: 'Direct 2D stickman and whiteboard animated videos.',
+    provider: 'instruction', providerName: 'Instruction skills', providerIcon: 'book',
+    providerSummary: 'Needs a local computer with FFmpeg, Python 3 and Node.js plus optional provider API keys. Sable cannot render or edit the video.',
+    cannot: 'Does not add tools, network calls or local programs. The assistant cannot render, build or publish from Sable.',
+    action: 'instructions', query: null, kind: 'instruction',
+    configured: true, missing: [], connected: true, available: true,
+  },
+  {
+    id: 'contentskills', name: 'ContentSkills: content and video playbooks', description: 'Write scripts and short-form social copy.',
+    provider: 'instruction', providerName: 'Instruction skills', providerIcon: 'book',
+    providerSummary: 'Needs the hosted ContentSkills service or a local Node/Python/FFmpeg pipeline and social accounts. Sable cannot render or post.',
+    cannot: 'Does not add tools, network calls or local programs. The assistant cannot render, build or publish from Sable.',
+    action: 'instructions', query: null, kind: 'instruction',
+    configured: true, missing: [], connected: true, available: true,
+  },
+  {
+    id: 'filament', name: 'Google Filament engineering skills', description: 'Work on the Google Filament rendering engine.',
+    provider: 'instruction', providerName: 'Instruction skills', providerIcon: 'book',
+    providerSummary: 'Needs a Filament source checkout, a C++ toolchain, a desktop GPU and Android NDK/device. Sable cannot compile or run tests.',
+    cannot: 'Does not add tools, network calls or local programs. The assistant cannot render, build or publish from Sable.',
+    action: 'instructions', query: null, kind: 'instruction',
+    configured: true, missing: [], connected: true, available: true,
+  },
+  {
+    id: 'huobao-drama', name: 'Huobao Drama short-drama skills', description: 'Plan a Chinese short drama.',
+    provider: 'instruction', providerName: 'Instruction skills', providerIcon: 'book',
+    providerSummary: 'Needs the huobao-drama app and image/video model provider API keys. Upstream is CC BY-NC-SA 4.0: non-commercial.',
+    cannot: 'Does not add tools, network calls or local programs. The assistant cannot render, build or publish from Sable.',
+    action: 'instructions', query: null, kind: 'instruction',
+    configured: true, missing: [], connected: true, available: true,
+  },
+  {
+    id: 'cinematic-scroll', name: 'Cinematic scroll websites', description: 'Build cinematic scroll websites.',
+    provider: 'instruction', providerName: 'Instruction skills', providerIcon: 'book',
+    providerSummary: 'Needs a way to make the pictures or film for the page; Sable cannot generate the media.',
+    cannot: 'Does not add tools, network calls or local programs. The assistant cannot render, build or publish from Sable.',
+    action: 'instructions', query: null, kind: 'instruction',
+    configured: true, missing: [], connected: true, available: true,
+  },
+]
 const skillState = {
   skills: new Map(),      // conversation id -> enabled skill ids
   sessions: new Map(),    // conversation id -> messages returned by GET /api/conversations/:id
+  catalog: null,          // overrides SKILL_CATALOG when set (for instruction-skill picker tests)
   failSkillsPatch: false,
   patchDelay: 0,
   gates: new Map(),
@@ -332,7 +384,7 @@ globalThis.fetch = async (url, options = {}) => {
   if (method === 'GET' && path === '/api/preferences') {
     return jsonResponse({ preferences: { theme: 'light', personalInstructions: '', usePersonalInstructions: false, defaultModel: 'auto' } })
   }
-  if (method === 'GET' && path === '/api/skills') return jsonResponse({ skills: clone(SKILL_CATALOG) })
+  if (method === 'GET' && path === '/api/skills') return jsonResponse({ skills: clone(skillState.catalog || SKILL_CATALOG) })
   if (method === 'POST' && path === '/api/conversations') {
     const id = `c-new-${state.conversations.length + 1}`
     const conv = { id, surface: body?.surface || 'chat', title: 'New conversation', pinned: false, archived: false, messageCount: 0, snippet: '', updatedAt: (clock -= 10), model: body?.model || 'auto' }
@@ -3154,6 +3206,92 @@ await test('skills: a new chat carries switched-on skills into the conversation 
       skillState.skills.delete(conv.id)
       skillState.sessions.delete(conv.id)
     }
+  }
+})
+
+await test('skills: instruction skills group shows its needs note, toggles on without a provider connection, and rolls back on a failed save', async () => {
+  calls.length = 0
+  skillState.failSkillsPatch = false
+  skillState.patchDelay = 0
+  document.querySelectorAll('#toasts .toast').forEach((el) => el.remove())
+  skillState.catalog = [...SKILL_CATALOG.map((skill) => ({ ...skill, configured: false, connected: false, available: false })), ...INSTRUCTION_SKILL_CATALOG]
+  const skillsConv = { id: 'c-instr', surface: 'chat', title: 'Plan a game', model: 'auto', pinned: false, archived: false, messageCount: 0, snippet: '', updatedAt: (clock -= 10) }
+  state.conversations.push(skillsConv)
+  skillState.skills.set('c-instr', [])
+  skillState.sessions.set('c-instr', [])
+  window.history.replaceState(null, '', '/app/chat/c-instr')
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  try {
+    host.appendChild(await chatPage({ surface: 'chat', id: 'c-instr' }))
+    await flush(10)
+
+    const skillsBtn = host.querySelector('#composer-skills-btn')
+    const badge = skillsBtn.querySelector('.skills-count')
+    const menu = host.querySelector('#composer-skills-menu')
+    assert.equal(skillsBtn.getAttribute('aria-label'), 'Skills: none on')
+    assert.equal(badge.hidden, true)
+
+    // The catalog lists no connected integration providers, yet the instruction
+    // skills group is present and its rows are switchable.
+    skillsBtn.click()
+    assert.equal(menu.hasAttribute('hidden'), false)
+    const groups = [...menu.querySelectorAll('.skills-group')].map((el) => el.textContent)
+    assert.ok(groups.includes('Instruction skills'), 'the Instruction skills group is listed')
+    assert.equal(menu.querySelectorAll('.skill-toggle').length, SKILL_CATALOG.length + INSTRUCTION_SKILL_CATALOG.length)
+
+    const row = (id) => menu.querySelector(`.skill-toggle[data-skill="${id}"]`)
+    const filamentRow = row('filament')
+    assert.ok(filamentRow, 'the filament instruction skill is listed')
+    assert.equal(filamentRow.disabled, false, 'instruction skills need no provider connection')
+    assert.equal(filamentRow.getAttribute('aria-checked'), 'false')
+    assert.match(filamentRow.textContent, /Needs a Filament source checkout, a C\+\+ toolchain, a desktop GPU and Android NDK\/device\. Sable cannot compile or run tests\./, 'the needs note shows the requirements')
+    assert.equal(filamentRow.getAttribute('title'), 'Work on the Google Filament rendering engine.')
+
+    // Integration rows stay disabled because no provider is connected.
+    assert.equal(row('gmail_recent').disabled, true)
+
+    // Switching an instruction skill on saves its id for this conversation.
+    calls.length = 0
+    filamentRow.click()
+    assert.equal(row('filament').getAttribute('aria-checked'), 'true')
+    assert.equal(skillsBtn.getAttribute('aria-label'), 'Skills: 1 on')
+    assert.equal(badge.textContent, '1')
+    assert.equal(badge.hidden, false)
+    assert.ok(row('filament').classList.contains('is-on'))
+    assert.ok(row('filament').querySelector('.checkmark'))
+    await flush(20)
+    let patch = calls.find((call) => call.method === 'PATCH' && call.path === '/api/conversations/c-instr')
+    assert.deepEqual(patch?.body, { skills: ['filament'] })
+    assert.deepEqual(skillState.skills.get('c-instr'), ['filament'])
+
+    // A failed save flips the switch back, explains why, and leaves the stored choice alone.
+    calls.length = 0
+    skillState.patchDelay = 40
+    skillState.failSkillsPatch = true
+    row('filament').click()
+    assert.equal(row('filament').getAttribute('aria-checked'), 'false', 'the switch changes before the server answers')
+    assert.equal(badge.hidden, true)
+    await waitFor(() => toasts().some((text) => text.includes('Could not save the skill selection right now.')), 'the save failure toast')
+    assert.equal(row('filament').getAttribute('aria-checked'), 'true', 'the switch rolls back after a failed save')
+    assert.ok(row('filament').classList.contains('is-on'))
+    assert.ok(row('filament').querySelector('.checkmark'))
+    assert.equal(badge.textContent, '1')
+    assert.equal(badge.hidden, false)
+    assert.deepEqual(skillState.skills.get('c-instr'), ['filament'])
+    skillState.patchDelay = 0
+
+    // Escape closes the menu and returns focus to the button that opened it.
+    key(row('filament'), 'Escape')
+    assert.equal(menu.hasAttribute('hidden'), true)
+    assert.equal(skillsBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal(document.activeElement, skillsBtn)
+  } finally {
+    host.remove()
+    state.conversations = state.conversations.filter((item) => item.id !== 'c-instr')
+    skillState.skills.delete('c-instr')
+    skillState.sessions.delete('c-instr')
+    skillState.catalog = null
   }
 })
 

@@ -20,14 +20,38 @@ These are tools for agents working on this project. They are not bundled into th
 
 ### Instruction skills shown in Sable Chat
 
-These six upstream repos are copied into `.agents/skills/` as instruction skills and are also listed in the Sable Chat skill picker (`lib/instruction-skills.js` + `routes/skills.js`). They add guidance text to the system prompt only; they do not add tools or network calls. The Chat agent must tell the person which local software, computer, GPU, account or API key a task needs, and must never claim it rendered, built or published anything. Each skill's `SKILL.md`, its copied upstream `skills/`/`agent_skills/`/`references/` files and its license text are in `.agents/skills/` and `.agents/licenses/`.
+30 upstream repos and libraries are copied into `.agents/skills/` as instruction skills and are also listed in the Sable Chat skill picker (`lib/instruction-skills.js` + `routes/skills.js`). They add guidance text to the system prompt only; they do not add tools or network calls. The Chat agent must tell the person which local software, computer, GPU, account or API key a task needs, and must never claim it rendered, built or published anything. Each skill's `SKILL.md`, its copied upstream `skills/`/`agent_skills/`/`references/` files and its license text are in `.agents/skills/` and `.agents/licenses/`.
 
-- **GameFactory 3A** (`gamefactory`) — `OpenDCAI/GameFactory-3A` (Apache-2.0). Upstream `agent_skills/` (98 files) copied to `.agents/skills/gamefactory/agent_skills/`; entry is `agent_skills/setting_overview.md`. Needs a local engine (UE5, Blender, Unity, Godot 4 or three.js), Python pipeline, GPU and media provider keys.
+- **GameFactory 3A** (`gamefactory`) — `OpenDCAI/GameFactory-3A` (Apache-2.0). Upstream `agent_skills/` (98 files) copied. Needs a local engine (UE5, Blender, Unity, Godot 4 or three.js), Python pipeline, GPU and media provider keys.
 - **Stickman video director** (`stickman-video-director`) — `doorlessai/stickman-video-director` (MIT). Upstream `skills/directing-stickman-videos/SKILL.md`, `references/` and `agents/` copied. Needs FFmpeg, Python 3, Node.js and optional image/video/TTS keys on a local computer.
 - **Contentskills** (`contentskills`) — `blotato/contentskills` (MIT). Upstream `skills/**/SKILL.md` markdown copied; scripts and media excluded. Needs the hosted `contentskills_*` tools or a local Node/Python/FFmpeg pipeline and social accounts.
 - **Google Filament** (`filament`) — `google/filament` (Apache-2.0). Upstream `skills/` (10 SKILL.md files) copied. Needs the Filament checkout, C++ toolchain, desktop GPU and Android NDK/device.
-- **Huobao Drama** (`huobao-drama`) — `chatfire-AI/huobao-drama` (CC BY-NC-SA 4.0, non-commercial). Upstream `backend/workspace/skills/` copied to `.agents/skills/huobao-drama/skills/`; internal storyboard tools and media keys are not in Sable.
+- **Huobao Drama** (`huobao-drama`) — `chatfire-AI/huobao-drama` (CC BY-NC-SA 4.0, non-commercial). Upstream `backend/workspace/skills/` copied. Internal storyboard tools and media keys are not in Sable.
 - **Cinematic scroll** (`cinematic-scroll`) — `Motionsites-AI/cinematic-scroll` (MIT). Upstream skill folder (SKILL.md, references, 10 prompts, `assets/scrub.js`) copied. Needs image/video tools or keys to make the page media.
+- **SecVibe** (`secvibe`) — `secvibe.gcsa.com` (Proprietary). Security controls for AI-generated code; real-time analysis, context-aware adaptive controls, VS Code extension + cloud platform. Sable cannot scan or fix code.
+- **MetalForge** (`metalforge`) — `metalforge.xyz` (Freemium). 486 shader effects (367 free, 119 Pro) for SwiftUI, React Native and web; slider editor with WebGPU preview; exports .metal/Skia/web components; MCP for agents. Sable cannot render or export shaders.
+- **slapps** (`slapps`) — `slapps.tech` (Proprietary). One-sentence design generation; 3 directions, 12 finished sites, 166 components; video mockups; MCP for Claude. Sable cannot render or deploy sites.
+- **Manus** (`manus`) — `manus.im` (Proprietary). Autonomous agent with own virtual computer, Cascade engine; Studio, Video Editor, Game Dev, Cloud Computer, Automations. Sable cannot run the Manus backend.
+- **Bklit** (`bklit`) — `bklit.com` (Open source). Cookieless real-time analytics (WebSocket); visual funnel builder; city-level geo; 150+ shadcn chart components; self-hostable. Sable cannot run the analytics backend.
+- **KokonutUI** (`kokonutui`) — `kokonutui.com` (MIT). 200+ React components + AI-specific ones (chat, reasoning, tool calls, voice); MCP server; ChatGPT/Claude plugins. Sable cannot render or deploy.
+- **Motion** (`motion`) — `motion.dev` (MIT, formerly Framer Motion). Hybrid engine (WAAPI + ScrollTimeline, 120fps); layout animations, gestures, view transitions; Motion Studio. Sable cannot render or deploy.
+- **Anime.js** (`animejs`) — `animejs.com` (MIT). Lightweight WAAPI mode (4.7KB); timelines, stagger editor; adapters for Three.js; visual editor writing to source files. Sable cannot render or deploy.
+- **HorizonX** (`horizonx`) — `horizonx.so` (Proprietary). 1000+ UI kits/components; interactive browser editors for textures/shaders/mockups/cursors; export HTML/Svelte/React; MCP. Sable cannot render or deploy.
+- **Libraries.dev** (`libraries-dev`) — `libraries.dev` (MIT). 9 high-crafted UI effect libraries (border beam, thinking orbs, gooey, voice, distortion waves, bot avatars, metal, image FX); 3 on-device models. Sable cannot render or deploy.
+- **Bencho** (`bencho`) — `bencho.dev` (Freemium). 217+ live interactive React blocks; 130+ UI sounds; Bench canvas; MCP server. Sable cannot render or deploy.
+- **BoardUI** (`boardui`) — `boardui.com` (Freemium). 105 components (19 charts) + 22 templates + 400 tokens; source you own; React Aria + Tailwind v4; agentic components; MCP. Sable cannot render or deploy.
+- **beUI** (`beui`) — `beui.dev` (MIT). 249 React + 100 React Native components (Framer Motion); AI agent components; sounds; MCP server. Sable cannot render or deploy.
+- **Transitions.dev** (`transitions-dev`) — `transitions.dev` (Freemium). 66 transitions (51 free) with shared motion tokens; motion agent scoring 0-100; builder; refine tool; skills for 5 agents. Sable cannot render or deploy.
+- **Arc UI** (`uiarc`) — `uiarc.dev` (Freemium). 226 components + 110 blocks + 15 screens; CSS Modules; Motion presets; reduced-motion; MCP; llms.txt; 5 skill files. Sable cannot render or deploy.
+- **Kobra** (`kobra`) — `kobra.systems` (Freemium). 120+ shadcn components with motion; WCAG 2.1 AA; synthesized sound design; 3 AI skills; MCP server; free Figma kit. Sable cannot render or deploy.
+- **EvilCharts** (`evilcharts`) — `evilcharts.com` (MIT). 8 chart families on both Recharts (SVG) and ECharts (Canvas) behind same API; gradient/hatched/duotone variants; glow. Sable cannot render or deploy.
+- **High-craft transitions** (`high-craft-transitions`) — `transitions.dev` (Freemium). 10 transitions: Edge glow, arc paths, squash & stretch, text morph, stagger, genie effect, icon swap, odometer, icon-to-search-bar, ring-to-checkbox. Sable cannot render or deploy.
+- **Inspora** (`inspora`) — `inspora.design` (Proprietary). Curated inspiration gallery across web, branding, product, motion, illustration, 3D, print; hourly updates; free to browse. Sable cannot fetch or store images.
+- **Oversight** (`oversight`) — `supply.madebyoversight.com` (Freemium). Webflow/Framer templates as AI prompts with full source; 196 templates, 35 sections, 300 components, 6 video skills. Sable cannot access or host templates.
+- **Devault** (`devault`) — `devault.design` (Freemium). 176k real shipped screens; 2,383 free DESIGN.md systems; MCP server; 128 React components; screenshot-to-video. Sable cannot query or host assets.
+- **Scrolltide** (`scrolltide`) — `scrolltide.co` (Freemium). Scroll-driven templates, animated components, shaders, Remotion videos; MCP. Sable cannot access or host templates.
+- **Grainient** (`grainient`) — `grainient.supply` (Freemium). 1000+ gradients and backgrounds; real-time shader editor; commercial license. Sable cannot download or host assets.
+- **on.design** (`on-design`) — `on.design` (Freemium). Invite-only designer community and portfolio; Hire page; jobs. Sable cannot create accounts or post.
 
 
 ## Related decisions

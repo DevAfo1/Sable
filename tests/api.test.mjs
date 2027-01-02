@@ -2155,7 +2155,7 @@ await test('sites: templates, creation from a template, ownership and validation
 
   const templates = await call('GET', '/api/sites/templates', { cookie: sam.cookie })
   assert.equal(templates.status, 200, templates.text)
-  assert.deepEqual(templates.data.templates.map((item) => item.id), ['blank', 'landing', 'todo', 'tip'])
+  assert.deepEqual(templates.data.templates.map((item) => item.id), ['blank', 'landing', 'todo', 'tip', 'edge-glow', 'text-morph', 'odometer', 'ring-checkbox', 'gradient-mesh', 'scroll-reveal'])
   for (const template of templates.data.templates) {
     assert.ok(template.name && template.description && template.defaultName, 'templates have a name and description')
     assert.ok(!('html' in template) && !('css' in template) && !('js' in template), 'the template list does not ship starter code')
@@ -2956,7 +2956,7 @@ await test('skills: unauthenticated callers are refused; the list is honest abou
     assert.ok(skill.providerName && skill.providerIcon && skill.action)
     assert.match(skill.description, /Read-only|read-only|Read the|List the|Search the/)
   }
-  assert.deepEqual(instructionSkills.map((skill) => skill.id), ['gamefactory', 'stickman-video-director', 'contentskills', 'filament', 'huobao-drama', 'cinematic-scroll'])
+  assert.deepEqual(instructionSkills.map((skill) => skill.id), ['gamefactory', 'stickman-video-director', 'contentskills', 'filament', 'huobao-drama', 'cinematic-scroll', 'secvibe', 'metalforge', 'slapps', 'manus', 'bklit', 'kokonutui', 'motion', 'animejs', 'horizonx', 'libraries-dev', 'bencho', 'boardui', 'beui', 'transitions-dev', 'uiarc', 'kobra', 'evilcharts', 'high-craft-transitions', 'inspora', 'oversight', 'devault', 'scrolltide', 'grainient', 'on-design'])
   for (const skill of instructionSkills) {
     assert.equal(skill.provider, 'instruction')
     assert.equal(skill.configured, true)
