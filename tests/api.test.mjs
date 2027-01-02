@@ -2155,7 +2155,7 @@ await test('sites: templates, creation from a template, ownership and validation
 
   const templates = await call('GET', '/api/sites/templates', { cookie: sam.cookie })
   assert.equal(templates.status, 200, templates.text)
-  assert.deepEqual(templates.data.templates.map((item) => item.id), ['blank', 'landing', 'todo', 'tip', 'edge-glow', 'text-morph', 'odometer', 'ring-checkbox', 'gradient-mesh', 'scroll-reveal'])
+  assert.deepEqual(templates.data.templates.map((item) => item.id), ['blank', 'landing', 'todo', 'tip', 'edge-glow', 'text-morph', 'odometer', 'ring-checkbox', 'gradient-mesh', 'scroll-reveal', 'arc-squash', 'stagger-swap', 'genie-search'])
   for (const template of templates.data.templates) {
     assert.ok(template.name && template.description && template.defaultName, 'templates have a name and description')
     assert.ok(!('html' in template) && !('css' in template) && !('js' in template), 'the template list does not ship starter code')

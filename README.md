@@ -261,7 +261,7 @@ lib/instruction-skills.js Catalog of the 30 instruction skills (id, name, provid
 lib/instruction-skill-content.js Generated guide excerpts (9,000-character cap per skill) sent to the model when an instruction skill is enabled
 lib/github-repos.js       GitHub REST reads for the workbench importer: name/path/ref validation, public-only check, folder listing, text-only file reads, byte/character caps, error mapping
 lib/video.js              ComfyUI adapter: default Wan 2.1 T2V 1.3B workflow, placeholder filling, submit/history parsing, /view proxy, error mapping
-lib/site-templates.js     Sites caps and the four original starter templates (blank, landing, todo, tip) as static HTML/CSS/JS
+lib/site-templates.js     Sites caps and the starter templates (blank, landing, todo, tip, edge-glow, text-morph, odometer, ring-checkbox, gradient-mesh, scroll-reveal, arc-squash, stagger-swap, genie-search) as static HTML/CSS/JS
 routes/auth.js            Register, resend, verify, login, logout, session, profile, password, delete-request, confirm-deletion, config, preferences
 routes/integrations.js    Integration list, OAuth start/callback, read-only action runner, disconnect
 routes/skills.js          GET /api/skills — the skill catalog with honest availability
